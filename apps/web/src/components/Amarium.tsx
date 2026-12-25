@@ -255,13 +255,66 @@ function propShape(kind: PropKind, p: PropPalette) {
   }
 }
 
+/** The ridges, far to near: outline, and lightness at the crest and at the foot. */
+const HILLS = [
+  { d: 'M0 63 Q 14 55 30 61 T 62 59 T 100 61 L100 100 L0 100 Z', top: 40, foot: 26 },
+  { d: 'M0 70 Q 25 64 50 68 Q 75 72 100 66 L100 100 L0 100 Z', top: 33, foot: 20 },
+  { d: 'M0 84 Q 35 78 60 82 Q 85 86 100 80 L100 100 L0 100 Z', top: 23, foot: 11 },
+];
+
+/** A fixed night sky: position, size, and where each star is in its twinkle. */
+const STARS = [
+  [8, 14, 0.5, 0],
+  [17, 31, 0.35, 2.1],
+  [24, 9, 0.4, 3.4],
+  [33, 22, 0.55, 1.2],
+  [41, 7, 0.35, 4.6],
+  [48, 28, 0.35, 0.7],
+  [57, 13, 0.5, 2.9],
+  [66, 33, 0.4, 1.8],
+  [71, 6, 0.35, 3.9],
+  [90, 34, 0.5, 0.4],
+  [95, 12, 0.35, 2.5],
+  [12, 45, 0.35, 4.1],
+] as const;
+
+/** Night in the glass: a thin moon and a few slow stars. */
+export function NightSky() {
+  return (
+    <svg
+      className="amarium-nightsky"
+      viewBox="0 0 100 100"
+      preserveAspectRatio="xMidYMin slice"
+      aria-hidden="true"
+    >
+      {STARS.map(([x, y, r, delay]) => (
+        <circle
+          key={x}
+          className="night-star"
+          cx={x}
+          cy={y}
+          r={r}
+          fill="hsl(48 100% 90%)"
+          style={{ animationDelay: `-${delay}s` }}
+        />
+      ))}
+      <path
+        className="night-moon"
+        d="M80 14 a6.4 6.4 0 1 0 6.6 9.6 a5.4 5.4 0 0 1 -6.6 -9.6 z"
+        fill="hsl(46 90% 86%)"
+      />
+    </svg>
+  );
+}
+
 /**
  * Scenery — a deterministic little landscape unique to each creature (per scenery.ts):
- * a horizon glow, two rolling hills, and a handful of props (trees, a cottage, rocks,
+ * a horizon glow, three rolling hills, and a handful of props (trees, a cottage, rocks,
  * flowers for an Amabo; bare trees, a ruin, headstones for a Yim) placed far→near with
  * atmospheric perspective. Purely decorative, behind everything.
  */
-function Scenery({ seed, uncanny }: { seed: number; uncanny: boolean }) {
+export function Scenery({ seed, uncanny }: { seed: number; uncanny: boolean }) {
+  const id = `scene-${uncanny ? 'y' : 'a'}`;
   const hue = uncanny ? 254 : 32;
   const sat = uncanny ? 18 : 52;
   const scene = buildScene(seed, uncanny);
@@ -272,23 +325,30 @@ function Scenery({ seed, uncanny }: { seed: number; uncanny: boolean }) {
       preserveAspectRatio="none"
       aria-hidden="true"
     >
+      <defs>
+        <radialGradient id={`${id}-horizon`}>
+          <stop offset="0%" stopColor={`hsl(${hue + 8} 95% 72%)`} />
+          <stop offset="100%" stopColor={`hsl(${hue} 92% 60%)`} stopOpacity="0" />
+        </radialGradient>
+        {/* each ridge catches the light along its top and falls into shade */}
+        {HILLS.map(({ top, foot }, i) => (
+          <linearGradient key={i} id={`${id}-hill${i}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={`hsl(${hue} ${sat}% ${top}%)`} />
+            <stop offset="100%" stopColor={`hsl(${hue - 6} ${sat}% ${foot}%)`} />
+          </linearGradient>
+        ))}
+      </defs>
       <ellipse
         className="scenery-horizon"
         cx="50"
-        cy="71"
-        rx="52"
-        ry="16"
-        fill={`hsl(${hue} 92% 66%)`}
+        cy="66"
+        rx="78"
+        ry="34"
+        fill={`url(#${id}-horizon)`}
       />
-      <path
-        d="M0 70 Q 25 64 50 68 Q 75 72 100 66 L100 100 L0 100 Z"
-        fill={`hsl(${hue} ${sat}% 44%)`}
-        opacity="0.55"
-      />
-      <path
-        d="M0 84 Q 35 78 60 82 Q 85 86 100 80 L100 100 L0 100 Z"
-        fill={`hsl(${hue} ${sat}% 22%)`}
-      />
+      {HILLS.map(({ d }, i) => (
+        <path key={i} d={d} fill={`url(#${id}-hill${i})`} />
+      ))}
       {scene.map((p, i) => {
         // Detailed silhouettes, bigger and lower as they near the foreground. An Amabo
         // silhouettes dark against its glow; a Yim has little backlight, so its props sit
@@ -342,7 +402,8 @@ function Atmosphere() {
 export function Amarium({ creature }: { creature: CreatureViewT | null }) {
   const emote = useGame((s) => s.emote);
   const emoteNonce = useGame((s) => s.emoteNonce);
-  const intensity = creature ? glow(creature) : 0.05;
+  // The glass is lit by the life in it: empty, or holding one that is gone, it is dark.
+  const intensity = creature?.state.alive ? glow(creature) : 0.05;
   const climb = useStageClimb(creature);
 
   // The glass keeps the wall clock's hours: it cools and dims at night, and around
@@ -385,7 +446,7 @@ export function Amarium({ creature }: { creature: CreatureViewT | null }) {
 
   return (
     <div
-      className={`amarium${night ? ' is-night' : ''}`}
+      className={`amarium${night ? ' is-night' : ''}${creature?.state.uncanny ? ' is-yim' : ''}`}
       role="img"
       aria-label={
         creature
@@ -397,6 +458,8 @@ export function Amarium({ creature }: { creature: CreatureViewT | null }) {
       onClick={creature ? poke : undefined}
       style={{ ['--ambra' as string]: intensity.toFixed(3) }}
     >
+      <div className="amarium-sky" aria-hidden="true" />
+      {night ? <NightSky /> : null}
       <div className="amarium-glow" />
       {creature ? <Scenery seed={creature.state.seed} uncanny={creature.state.uncanny} /> : null}
       <div className="amarium-rays" aria-hidden="true" />

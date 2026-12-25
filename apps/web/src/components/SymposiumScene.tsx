@@ -7,11 +7,15 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { NightSky, Scenery } from './Amarium.js';
 import { Creature } from './Creature.js';
 import { useGame } from '../store/useGame.js';
 import { setMusicMood } from '../audio.js';
 import { buildScript, beatDuration, type Beat } from '../symposium-script.js';
 import type { GatheringView } from '../api/client.js';
+
+/** The glade is one place: the same trees stand in it at every gathering. */
+const GLADE_SEED = 12;
 
 /** Crescent layout around the lantern: middle figures sit further (higher, smaller). */
 function place(i: number, n: number) {
@@ -220,6 +224,10 @@ export function SymposiumScene({ gathering }: { gathering: GatheringView }) {
         role="img"
         aria-label="your creatures gathered around a lantern"
       >
+        <div className="sym-backdrop" aria-hidden="true">
+          <NightSky />
+          <Scenery seed={GLADE_SEED} uncanny={false} />
+        </div>
         <div className="sym-lantern" aria-hidden="true">
           <span className="sym-flame" />
         </div>

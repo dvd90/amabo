@@ -115,8 +115,8 @@ of love**.
 |-------|------|-----------|
 | **Mote** | Ambra just condensed; barely a self. | A drifting spark of warm light. |
 | **Spark** | First will, first wants. | A wobbling shape testing what it is. |
-| **Velveteen** | Becoming *Real* through being loved (Williams). | Soft, worn-in, increasingly itself. |
-| **Bloom** | Fully itself; radiant or, if soured, uncanny. | A complete little soul. |
+| **Velveteen** | Becoming *Real* through being loved (Williams). | Soft, worn-in, increasingly itself; it grows ears. |
+| **Bloom** | Fully itself; radiant or, if soured, uncanny. | A complete little soul; the light at its crown opens into a flower (on a Yim, a bud that stays shut). |
 | **Elysium** | *Graduation* — too full of light for the glass; ascends. | Departure, not death. |
 
 **Disposition** runs orthogonally across stages: a scalar from deep **Yim** to
