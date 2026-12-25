@@ -5,10 +5,11 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import { MODEL_TIMEOUT_MS } from './models.js';
 import type { AnthropicLike } from './narrate.js';
 
 export function makeAnthropicClient(apiKey: string): AnthropicLike {
-  const client = new Anthropic({ apiKey });
+  const client = new Anthropic({ apiKey, timeout: MODEL_TIMEOUT_MS, maxRetries: 1 });
   return {
     messages: {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
