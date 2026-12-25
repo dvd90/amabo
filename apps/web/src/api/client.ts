@@ -321,6 +321,17 @@ function readCookie(name: string): string {
  */
 export const API_BASE: string = import.meta.env.VITE_API_BASE ?? '';
 
+/** A refusal from the API, with the line it said — many are written for the player. */
+export class ApiError extends Error {
+  constructor(
+    request: string,
+    readonly status: number,
+    readonly said: string | null,
+  ) {
+    super(`${request} → ${status}`);
+  }
+}
+
 export class HttpApiClient implements ApiClient {
   /** CSRF token from /me. Cross-origin we cannot read the cookie, so we cache it here. */
   private csrf = '';
@@ -338,8 +349,12 @@ export class HttpApiClient implements ApiClient {
       credentials: 'include',
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status}`);
-    return (await res.json()) as T;
+    if (!res.ok) {
+      const said = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
+      throw new ApiError(`${method} ${path}`, res.status, typeof said === 'string' ? said : null);
+    }
+    // 204 is success with nothing to read (account deletion).
+    return (res.status === 204 ? undefined : await res.json()) as T;
   }
 
   async me() {

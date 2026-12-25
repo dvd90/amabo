@@ -15,6 +15,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const lightLantern = useGame((s) => s.lightLantern);
   const manageLantern = useGame((s) => s.manageLantern);
   const deleteAccount = useGame((s) => s.deleteAccount);
+  const error = useGame((s) => s.error);
   const [deleting, setDeleting] = useState(false);
   const [confirmText, setConfirmText] = useState('');
 
@@ -30,6 +31,12 @@ export function Settings({ onClose }: { onClose: () => void }) {
           ✕
         </button>
         <p className="codex-kicker">Settings · Appearance</p>
+
+        {error ? (
+          <p className="settings-note" role="alert">
+            ⚠ {error}
+          </p>
+        ) : null}
 
         <h3 className="settings-h">Theme</h3>
         <div className="settings-themes" role="group" aria-label="Colour theme">

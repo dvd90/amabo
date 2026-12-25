@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import {
+  ApiError,
   HttpApiClient,
   type ApiClient,
   type CareAction,
@@ -276,6 +277,38 @@ export interface GameState {
   back(): void;
 }
 
+/** A clean device: nothing of the last creature may show on the next one. */
+const NOTHING_OPEN = {
+  route: 'dashboard',
+  screen: 'home',
+  creature: null,
+  creatureNeeds: [],
+  journalEntries: [],
+  stars: [],
+  lastJournal: null,
+  mood: null,
+  reveal: null,
+  graduation: null,
+  lastResult: null,
+  lastPeekAt: 0,
+} satisfies Partial<GameState>;
+
+/** Everything that belonged to the Light who just left, on a device others may share. */
+const SIGNED_OUT = {
+  ...NOTHING_OPEN,
+  authed: false,
+  authView: 'welcome',
+  ageBand: null,
+  tier: 'free',
+  creatures: [],
+  incoming: [],
+  gathering: null,
+  duet: null,
+  magicSent: null,
+  magicDevLink: null,
+  error: null,
+} satisfies Partial<GameState>;
+
 export const useGame = create<GameState>((set, get) => ({
   client: new HttpApiClient(),
   authed: null,
@@ -415,11 +448,10 @@ export const useGame = create<GameState>((set, get) => ({
       const r = await get().client.peek(id);
       saveCreatureId(id);
       set((st) => ({
+        ...NOTHING_OPEN,
         creature: r.creature,
         creatureNeeds: r.needs ?? [],
         route: 'device',
-        screen: 'home',
-        lastResult: null,
         lastJournal: r.journal,
         mood: r.mood,
         reveal: r.away ?? null,
@@ -433,7 +465,7 @@ export const useGame = create<GameState>((set, get) => ({
       try {
         const creature = await get().client.getCreature(id);
         saveCreatureId(id);
-        set({ creature, route: 'device', screen: 'home', lastResult: null, reveal: null });
+        set({ ...NOTHING_OPEN, creature, creatureNeeds: creature.needs, route: 'device' });
       } catch (e) {
         set({ error: friendlyError(e) });
       }
@@ -550,7 +582,7 @@ export const useGame = create<GameState>((set, get) => ({
   },
 
   openDashboard: async () => {
-    set({ route: 'dashboard', creature: null, screen: 'home', reveal: null, graduation: null });
+    set({ ...NOTHING_OPEN, error: null });
     saveCreatureId(null);
     await get().loadDashboard();
   },
@@ -562,7 +594,7 @@ export const useGame = create<GameState>((set, get) => ({
       saveCreatureId(null);
       // Flip `authed` false so the app routes back to the sign-in screen (not an empty
       // dashboard) — auth state lives here, not in a component's local state.
-      set({ authed: false, creatures: [], creature: null, route: 'dashboard', screen: 'home' });
+      set(SIGNED_OUT);
     }
   },
 
@@ -602,14 +634,7 @@ export const useGame = create<GameState>((set, get) => ({
       return false;
     }
     saveCreatureId(null);
-    set({
-      authed: false,
-      ageBand: null,
-      creatures: [],
-      creature: null,
-      route: 'dashboard',
-      screen: 'home',
-    });
+    set(SIGNED_OUT);
     return true;
   },
 
@@ -624,10 +649,10 @@ export const useGame = create<GameState>((set, get) => ({
       writeLocal(DEMO_SEED_KEY, null);
       saveCreatureId(creature.id);
       set((s) => ({
+        ...NOTHING_OPEN,
         creature,
         creatures: [...s.creatures, { ...creature, needs: [] }],
         route: 'device',
-        screen: 'home',
       }));
     } catch (e) {
       set({ error: friendlyError(e) });
@@ -661,13 +686,16 @@ export const useGame = create<GameState>((set, get) => ({
         emote: 'peek',
         emoteNonce: st.emoteNonce + 1,
       }));
+    } catch (e) {
+      set({ error: friendlyError(e) });
     } finally {
       set({ busy: false });
     }
   },
 
   confirm: async () => {
-    const { screen, creature, client } = get();
+    const { screen, creature, client, busy } = get();
+    if (busy) return; // one press, one act of care
     if (!creature) {
       await get().start();
       return;
@@ -699,10 +727,19 @@ export const useGame = create<GameState>((set, get) => ({
     if (screen === 'home') {
       await get().peek();
     } else if (screen === 'journal') {
-      set({ journalEntries: await client.journal(creature.id) });
+      try {
+        set({ journalEntries: await client.journal(creature.id) });
+      } catch (e) {
+        set({ error: friendlyError(e) });
+        return;
+      }
       await get().peek();
     } else if (screen === 'sky') {
-      set({ stars: await client.stars(creature.id) });
+      try {
+        set({ stars: await client.stars(creature.id) });
+      } catch (e) {
+        set({ error: friendlyError(e) });
+      }
     } else if (screen === 'lights') {
       set({ busy: true, error: null });
       try {
@@ -732,8 +769,18 @@ export const useGame = create<GameState>((set, get) => ({
   back: () => set({ screen: 'home', lastResult: null, error: null }),
 }));
 
-/** A human-readable error for the device readout (auth/network hints, not raw codes). */
+/** Server lines meant for a developer, not a player — these get a friendlier hint below. */
+const TERSE = new Set([
+  'not found',
+  'bad request',
+  'internal error',
+  'invalid CSRF token',
+  'authentication required',
+]);
+
+/** A human-readable error (the API's own kind line first, then hints — never raw codes). */
 function friendlyError(e: unknown): string {
+  if (e instanceof ApiError && e.said && !TERSE.has(e.said)) return e.said;
   const msg = (e as Error)?.message ?? 'something went wrong';
   if (msg.includes('401')) return 'signed out — reload to sign in again';
   if (msg.includes('403')) return 'session expired — reload the page';
