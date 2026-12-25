@@ -93,7 +93,16 @@ export function Device() {
         if (e.key === 'Escape') setStoryOpen(false);
         return;
       }
+      // The keys are the three buttons only while nothing else is asking for them: not
+      // while typing (an email to entrust), not over a shortcut, not behind a dialog.
+      const on = e.target instanceof HTMLElement ? e.target : null;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (on?.closest('input, textarea, select')) return;
+      if (document.querySelector('[role="dialog"]')) return;
       const k = e.key.toLowerCase();
+      // A focused button already answers Enter and Space itself — don't act twice.
+      if ((k === 'enter' || k === ' ') && on?.closest('button, a, [role="button"]')) return;
+      if (e.repeat && k !== 'a' && k !== 'arrowright') return; // a held key is one press
       if (k === 'a' || k === 'arrowright') void next();
       else if (k === 'b' || k === 'enter' || k === ' ') void confirm();
       else if (k === 'c' || k === 'escape' || k === 'arrowleft') void back();
@@ -139,7 +148,7 @@ export function Device() {
             aria-label="Entrust this amabo to a friend"
             title="Entrust to another Light"
           >
-            ⮌
+            ⇢
           </button>
           <button
             className="toggle"
@@ -198,7 +207,7 @@ export function Device() {
             aria-label="Recipient email"
           />
           <button className="btn btn-b" type="submit">
-            Entrust ⮌
+            Entrust ⇢
           </button>
         </form>
       ) : null}

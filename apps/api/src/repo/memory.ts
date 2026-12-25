@@ -102,6 +102,22 @@ export class InMemoryRepository implements Repository {
     this.creatures.set(rec.id, structuredClone(rec));
   }
 
+  async commitCatchUp(
+    prev: CreatureRecord,
+    next: CreatureRecord,
+    events: SimEvent[],
+    star: Omit<StarRecord, 'id'> | null,
+  ): Promise<{ star: StarRecord | null } | null> {
+    const cur = this.creatures.get(prev.id);
+    if (!cur || cur.graduatedAt !== null || cur.state.lastTickAt !== prev.state.lastTickAt) {
+      return null;
+    }
+    cur.state = structuredClone(next.state);
+    cur.graduatedAt = next.graduatedAt;
+    await this.appendEvents(prev.id, events, 'sim');
+    return { star: star ? await this.addStar(star) : null };
+  }
+
   async markSeen(id: string, at: number): Promise<void> {
     const rec = this.creatures.get(id);
     if (rec) rec.lastSeenAt = at;
@@ -367,7 +383,12 @@ export class InMemoryRepository implements Repository {
 
   async listIncomingRehomes(userId: string) {
     return [...this.rehomes.values()]
-      .filter((r) => r.status === 'pending' && r.toUserId === userId)
+      .filter(
+        (r) =>
+          r.status === 'pending' &&
+          r.toUserId === userId &&
+          this.creatures.get(r.creatureId)?.ownerId === r.fromUserId,
+      )
       .map((r) => ({
         id: r.id,
         creatureId: r.creatureId,
@@ -380,13 +401,14 @@ export class InMemoryRepository implements Repository {
   async confirmRehome(id: string, userId: string, at: number): Promise<RehomeRecord | null> {
     const r = this.rehomes.get(id);
     if (!r || r.status !== 'pending') return null;
+    const creature = this.creatures.get(r.creatureId);
+    if (creature?.ownerId !== r.fromUserId) return null; // no longer theirs to give
     if (userId === r.fromUserId) r.fromConfirmedAt = at;
     else if (userId === r.toUserId) r.toConfirmedAt = at;
     else return null; // a third party cannot confirm
     // Ownership moves ONLY after BOTH sides have confirmed.
     if (r.fromConfirmedAt && r.toConfirmedAt) {
-      const creature = this.creatures.get(r.creatureId);
-      if (creature) creature.ownerId = r.toUserId;
+      creature.ownerId = r.toUserId;
       r.status = 'completed';
     }
     return structuredClone(r);
@@ -428,7 +450,8 @@ export class InMemoryRepository implements Repository {
     return [...this.pushSubs.values()].map((s) => structuredClone(s));
   }
 
-  async deletePushSubscription(endpoint: string): Promise<void> {
+  async deletePushSubscription(endpoint: string, userId?: string): Promise<void> {
+    if (userId !== undefined && this.pushSubs.get(endpoint)?.userId !== userId) return;
     this.pushSubs.delete(endpoint);
   }
 
@@ -500,10 +523,12 @@ export class InMemoryRepository implements Repository {
     return null;
   }
 
-  async markStripeEventSeen(id: string): Promise<boolean> {
-    if (this.stripeSeen.has(id)) return false;
+  async hasStripeEvent(id: string): Promise<boolean> {
+    return this.stripeSeen.has(id);
+  }
+
+  async markStripeEventSeen(id: string): Promise<void> {
     this.stripeSeen.add(id);
-    return true;
   }
 
   async setManner(id: string, manner: MannerT): Promise<void> {

@@ -76,7 +76,7 @@ export function AwayRecap() {
           </p>
         ) : null}
 
-        <button className="btn btn-b recap-done" onClick={dismiss}>
+        <button autoFocus className="btn btn-b recap-done" onClick={dismiss}>
           Look in on {name}
         </button>
       </div>

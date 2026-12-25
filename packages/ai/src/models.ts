@@ -11,3 +11,6 @@ export type NarrateMode = 'peek' | 'milestone';
 export function modelFor(mode: NarrateMode): typeof MODEL_PEEK | typeof MODEL_MILESTONE {
   return mode === 'milestone' ? MODEL_MILESTONE : MODEL_PEEK;
 }
+
+/** A Light is waiting on every call: past this, the local voice answers instead. */
+export const MODEL_TIMEOUT_MS = 30_000;

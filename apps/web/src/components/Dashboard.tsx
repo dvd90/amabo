@@ -159,6 +159,7 @@ export function Dashboard() {
   const acceptRehome = useGame((s) => s.acceptRehome);
   const openGlade = useGame((s) => s.openGlade);
   const busy = useGame((s) => s.busy);
+  const error = useGame((s) => s.error);
   const tier = useGame((s) => s.tier);
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
@@ -170,6 +171,8 @@ export function Dashboard() {
   const [keepsakes, setKeepsakes] = useState<KeepsakeView[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [farewell, setFarewell] = useState<RosterItem | null>(null);
+
+  const unopened = () => setNote('That would not open just now — try again in a moment.');
 
   // Endings leave the shelf (STORY.md §7): the grid holds only lights being tended;
   // ended-but-unfarewelled ones wait for their ceremony; archived ones become the sky
@@ -254,7 +257,10 @@ export function Dashboard() {
             </button>
           ) : null}
           {active.length >= 2 ? (
-            <button className="linkish" onClick={() => void client.letters().then(setLetters)}>
+            <button
+              className="linkish"
+              onClick={() => void client.letters().then(setLetters).catch(unopened)}
+            >
               ✉ Letters
             </button>
           ) : null}
@@ -262,10 +268,13 @@ export function Dashboard() {
             <button
               className="linkish"
               onClick={() =>
-                void client.chronicle().then((book) => {
-                  setChronicle(book);
-                  setPulse((prev) => (prev ? { ...prev, chronicleNew: 0 } : prev));
-                })
+                void client
+                  .chronicle()
+                  .then((book) => {
+                    setChronicle(book);
+                    setPulse((prev) => (prev ? { ...prev, chronicleNew: 0 } : prev));
+                  })
+                  .catch(unopened)
               }
             >
               📖 The Chronicle
@@ -274,7 +283,10 @@ export function Dashboard() {
               ) : null}
             </button>
           ) : null}
-          <button className="linkish" onClick={() => void client.keepsakes().then(setKeepsakes)}>
+          <button
+            className="linkish"
+            onClick={() => void client.keepsakes().then(setKeepsakes).catch(unopened)}
+          >
             ✦ Keepsakes
           </button>
           <button
@@ -306,6 +318,11 @@ export function Dashboard() {
       ) : null}
 
       {note ? <p className="dash-note">{note}</p> : null}
+      {error ? (
+        <p className="dash-note" role="alert">
+          ⚠ {error}
+        </p>
+      ) : null}
 
       {digest.length > 0 ? (
         <div className="away-digest" role="status">

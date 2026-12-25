@@ -67,7 +67,7 @@ export function Graduation() {
         <p className="ascend-dates">
           {lifeLength(star.bornAt, star.graduatedAt)} · now a star in your sky
         </p>
-        <button className="btn btn-b ascend-done" onClick={() => void dismiss()}>
+        <button autoFocus className="btn btn-b ascend-done" onClick={() => void dismiss()}>
           Look to the sky
         </button>
       </div>

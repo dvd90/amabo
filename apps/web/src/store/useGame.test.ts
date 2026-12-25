@@ -359,3 +359,26 @@ describe('useGame store (M8)', () => {
     expect(useGame.getState().highContrast).toBe(true);
   });
 });
+
+describe('one creature at a time', () => {
+  it('a new Mote does not open wearing the last creature’s diary', async () => {
+    useGame.setState({
+      client: fakeClient(),
+      lastJournal: 'I missed you, says someone else',
+      mood: 'wistful',
+      creatureNeeds: ['ill'],
+      lastPeekAt: Date.now(),
+      error: null,
+    });
+    await useGame.getState().start('Bo');
+    const s = useGame.getState();
+    expect([s.lastJournal, s.mood, s.creatureNeeds, s.lastPeekAt]).toEqual([null, null, [], 0]);
+  });
+
+  it('two quick presses are one act of care', async () => {
+    const client = fakeClient();
+    useGame.setState({ client, creature: creature(), screen: 'feed', busy: false });
+    await Promise.all([useGame.getState().confirm(), useGame.getState().confirm()]);
+    expect(client.interact).toHaveBeenCalledTimes(1);
+  });
+});

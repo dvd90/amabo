@@ -13,18 +13,12 @@ import type { Monitor } from '../monitor.js';
 import { byIp, rateLimit } from '../rateLimit.js';
 import type { Repository } from '../repo/types.js';
 
-/** Every beat the funnel understands — FUNNEL.sql queries exactly these. */
-export const TELEMETRY_NAMES = new Set([
-  'visit',
-  'birth_seen',
-  'signup',
-  'creature_created',
-  'care_action',
-  'peek',
-  'narration',
-  'push_enabled',
-  'client_error',
-]);
+/**
+ * The beats a browser may send. The rest of the funnel (signup, creature_created,
+ * care_action, peek) and the narration cost ledger are written by the server only: the
+ * AI budget is counted from those rows, so a public endpoint must never add to them.
+ */
+export const TELEMETRY_NAMES = new Set(['visit', 'birth_seen', 'push_enabled', 'client_error']);
 
 const MAX_BATCH = 20;
 const MAX_PROPS_JSON = 2048;

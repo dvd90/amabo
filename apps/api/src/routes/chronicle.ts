@@ -14,6 +14,7 @@ import { localChronicle } from '@amabo/ai';
 import { Router, type Request } from 'express';
 import type { Clock } from '../clock.js';
 import type { Repository } from '../repo/types.js';
+import { isActive, preview } from '../service/catchup.js';
 import { extendChronicle, type Chronicler } from '../service/chronicle.js';
 
 const PAGE_LIMIT = 50;
@@ -86,9 +87,7 @@ export function chronicleRouter(deps: ChronicleDeps): Router {
 
       const all = await repo.listCreaturesByOwner(owner);
       const nameOf = new Map(all.map((c) => [c.id, c.name]));
-      const active = all.filter(
-        (c) => c.state.alive && c.graduatedAt === null && c.archivedAt === null,
-      );
+      const active = all.filter((c) => isActive(preview(c, now)));
       const lives = await Promise.all(
         active.map(async (c) => {
           const journal = await repo.listJournal(c.id, 30, 0);

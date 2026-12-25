@@ -13,7 +13,7 @@
  * local voice, so the creature never goes mute.
  */
 
-import { MODEL_MILESTONE } from './models.js';
+import { MODEL_MILESTONE, MODEL_TIMEOUT_MS } from './models.js';
 import type { AnthropicLike } from './narrate.js';
 
 export interface OpenAiCompatConfig {
@@ -92,6 +92,7 @@ export function makeOpenAiCompatClient(
       try {
         const res = await fetchFn(`${root}/models`, {
           headers: { authorization: `Bearer ${cfg.apiKey}` },
+          signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
         });
         if (!res.ok) throw new Error(`models → ${res.status}`);
         const data = (await res.json()) as { data?: { id?: string }[] };
@@ -139,6 +140,7 @@ export function makeOpenAiCompatClient(
 
         const res = await fetchFn(endpoint, {
           method: 'POST',
+          signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
           headers: {
             authorization: `Bearer ${cfg.apiKey}`,
             'content-type': 'application/json',

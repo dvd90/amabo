@@ -74,7 +74,7 @@ Rules, always:
 export async function narrateSymposium(
   input: SymposiumInput,
   client: AnthropicLike,
-): Promise<SymposiumOutput | null> {
+): Promise<(SymposiumOutput & { usage?: { inputTokens: number; outputTokens: number } }) | null> {
   try {
     const res = await client.messages.create({
       model: MODEL_MILESTONE,
@@ -91,7 +91,12 @@ export async function narrateSymposium(
     });
     const toolUse = res.content.find((c) => c.type === 'tool_use' && c.name === 'record_symposium');
     const parsed = SymposiumOutputSchema.safeParse(toolUse?.input);
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success) return null;
+    const usage =
+      res.usage?.input_tokens !== undefined && res.usage?.output_tokens !== undefined
+        ? { inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens }
+        : undefined;
+    return { ...parsed.data, usage };
   } catch {
     return null;
   }

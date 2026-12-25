@@ -1,3 +1,7 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+# Security floors for transitive packages whose parents have not moved yet.
+overrides:
+  'brace-expansion@1': '^1.1.20'
+  shell-quote: '^1.11.0'

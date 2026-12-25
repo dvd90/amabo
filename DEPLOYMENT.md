@@ -51,7 +51,7 @@ Each service has its own `railway.json` inside its app directory. Set **Root Dir
    | `NARRATOR_PROVIDER`        | optional   | `llama`, `grok`, or `anthropic` — picks when several keys are set (default order: llama → grok → claude)  |
    | `ANTHROPIC_API_KEY`        | optional   | narration via Anthropic's Claude. Either key alone works; neither → local templated narrator              |
    | `NARRATION_USER_ALLOWANCE` | optional   | model-narrated peeks per Light per rolling day (default 10); over it → local voice                        |
-   | `NARRATION_DAILY_CAP`      | optional   | global model calls per rolling day (default 2000) — the no-surprise-bill breaker                          |
+   | `NARRATION_DAILY_CAP`      | optional   | all model calls per rolling day, every voice (default 2000) — no surprise bill                            |
    | `SENTRY_DSN`               | optional   | error monitoring (L1); omit → silent no-op                                                                |
    | `LOG_LEVEL`                | optional   | `debug` \| `info` (default) \| `warn` \| `error` \| `silent` — how chatty the server log is               |
    | `LOG_FORMAT`               | optional   | `json` for one-object-per-line structured logs; default is human-readable lines                           |

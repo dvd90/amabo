@@ -18,9 +18,13 @@ export interface BillingPort {
     customerEmail: string,
     userId: string,
     urls: { successUrl: string; cancelUrl: string },
+    /** Set for a returning Light, so Stripe keeps one customer per person. */
+    customerId?: string | null,
   ): Promise<{ url: string }>;
   /** Open the customer portal (cancel, receipts) for a known Stripe customer. */
   createPortal(customerId: string, returnUrl: string): Promise<{ url: string }>;
+  /** Forget a customer at the till, ending any live subscription with it. */
+  deleteCustomer(customerId: string): Promise<void>;
   /** Verify a webhook signature; the parsed event when genuine, null otherwise. */
   verifyWebhook(payload: string, signatureHeader: string, nowMs: number): StripeEvent | null;
 }

@@ -19,7 +19,8 @@ import {
 import { Router, type Request, type Response } from 'express';
 import type { Clock } from '../clock.js';
 import { byIp, rateLimit } from '../rateLimit.js';
-import { catchUp } from '../service/catchup.js';
+import { catchUp, isActive, preview } from '../service/catchup.js';
+import { serialize } from '../service/serial.js';
 import type { CreatureRecord, GatheringRecord, Repository } from '../repo/types.js';
 import type { SymposiumNarrator, SymposiumParticipant } from '../narrate/symposium.js';
 import { writeLetter } from '../narrate/letter.js';
@@ -119,15 +120,14 @@ export function symposiumRouter(deps: SymposiumDeps): Router {
         return res.status(401).json({ error: 'sign in to host a cross-world gathering' });
       }
 
-      // Load + catch up the host's own creatures. A missing/cross-owner id is a 404.
+      // Load the host's own creatures. A missing/cross-owner id is a 404.
       const ownSet = new Set<string>(ownIds as string[]);
       const guestSet = new Set<string>();
-      const records: CreatureRecord[] = [];
+      const invited: CreatureRecord[] = [];
       for (const id of ownIds as string[]) {
         const rec = await repo.getCreature(id, owner);
         if (!rec) return res.status(404).json({ error: 'not found' });
-        const { record } = await catchUp(repo, rec, clock());
-        records.push(record);
+        invited.push(rec);
       }
 
       // Resolve each guest pass: a scoped, live 'gather' token authorises bringing another
@@ -148,12 +148,11 @@ export function symposiumRouter(deps: SymposiumDeps): Router {
         if (!guest) return res.status(404).json({ error: 'guest pass not found' });
         // Skip a creature already present (one of your own, or the same pass twice).
         if (ownSet.has(guest.id) || guestSet.has(guest.id)) continue;
-        const { record } = await catchUp(repo, guest, clock());
-        records.push(record);
-        if (record.ownerId !== owner) guestSet.add(record.id);
+        invited.push(guest);
+        if (guest.ownerId !== owner) guestSet.add(guest.id);
       }
 
-      if (records.length < MIN_PARTICIPANTS || records.length > MAX_PARTICIPANTS) {
+      if (invited.length < MIN_PARTICIPANTS || invited.length > MAX_PARTICIPANTS) {
         return res
           .status(400)
           .json({ error: `gather between ${MIN_PARTICIPANTS} and ${MAX_PARTICIPANTS} creatures` });
@@ -162,22 +161,43 @@ export function symposiumRouter(deps: SymposiumDeps): Router {
         return res.status(400).json({ error: 'gather at least one of your own creatures' });
       }
 
-      const participants: GatherParticipant[] = records.map((r) => ({ id: r.id, state: r.state }));
-      const seedSum = records.reduce((s, r) => s ^ (r.state.seed >>> 0), 0);
-      const rng = mulberry32(deriveSeed(seedSum, clock()));
-      const result = gather(participants, rng);
+      // Catch everyone up, run the rule and save, holding every Light involved — so care
+      // given anywhere at this moment is neither lost nor overwritten.
+      const held = await serialize(
+        invited.map((r) => r.ownerId),
+        async () => {
+          const records: CreatureRecord[] = [];
+          for (const r of invited) {
+            const fresh = await repo.getCreature(r.id, r.ownerId);
+            if (!fresh) return null;
+            const { record } = await catchUp(repo, fresh, clock());
+            if (!isActive(record)) return null;
+            records.push(record);
+          }
+          const participants: GatherParticipant[] = records.map((r) => ({
+            id: r.id,
+            state: r.state,
+          }));
+          const seedSum = records.reduce((s, r) => s ^ (r.state.seed >>> 0), 0);
+          const rng = mulberry32(deriveSeed(seedSum, clock()));
+          const result = gather(participants, rng);
 
-      // Apply each outcome and write a journal marker; never touches illness/death. Each
-      // record carries its TRUE owner, so a guest's change is saved to its own Amarium and
-      // its Light reads the memory later.
-      const byId = new Map(records.map((r) => [r.id, r]));
-      for (const outcome of result.outcomes) {
-        const rec = byId.get(outcome.id)!;
-        await repo.saveCreature({ ...rec, state: applyDelta(rec.state, outcome.delta) });
-      }
-      for (let i = 0; i < records.length; i++) {
-        await repo.appendEvents(records[i]!.id, [result.events[i]!], 'sim');
-      }
+          // Apply each outcome and write a journal marker; never touches illness/death. Each
+          // record carries its TRUE owner, so a guest's change is saved to its own Amarium
+          // and its Light reads the memory later.
+          const byId = new Map(records.map((r) => [r.id, r]));
+          for (const outcome of result.outcomes) {
+            const rec = byId.get(outcome.id)!;
+            await repo.saveCreature({ ...rec, state: applyDelta(rec.state, outcome.delta) });
+          }
+          for (let i = 0; i < records.length; i++) {
+            await repo.appendEvents(records[i]!.id, [result.events[i]!], 'sim');
+          }
+          return { records, result, byId };
+        },
+      );
+      if (!held) return res.status(409).json({ error: 'only living lights can gather' });
+      const { records, result, byId } = held;
 
       // Lasting bonds + letters stay within the host's own found-family (STORY.md §6¾): a
       // guest's visit is felt and journaled, but the standing constellation is yours.
@@ -219,7 +239,12 @@ export function symposiumRouter(deps: SymposiumDeps): Router {
         disposition: r.state.disposition,
         guest: guestSet.has(r.id),
       }));
-      const transcript = await narrator.narrate({ participants: symParts, outline: result, topic });
+      const transcript = await narrator.narrate({
+        participants: symParts,
+        outline: result,
+        topic,
+        ownerId: owner,
+      });
 
       const rec = await repo.createGathering({
         ownerId: owner,
@@ -277,7 +302,7 @@ export function symposiumRouter(deps: SymposiumDeps): Router {
       for (const id of ids) {
         const c = await repo.getCreature(id, owner);
         if (c) {
-          stars.push({ id: c.id, name: c.name, uncanny: c.state.uncanny });
+          stars.push({ id: c.id, name: c.name, uncanny: preview(c, clock()).state.uncanny });
           known.add(c.id);
         }
       }
@@ -333,7 +358,7 @@ export function symposiumRouter(deps: SymposiumDeps): Router {
           friends.push({
             id: other.id,
             name: other.name,
-            uncanny: other.state.uncanny,
+            uncanny: preview(other, clock()).state.uncanny,
             strength: b.strength,
             metCount: b.metCount,
             lastMetAt: b.lastMetAt,
