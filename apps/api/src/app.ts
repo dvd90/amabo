@@ -113,9 +113,18 @@ const isApiPath = (p: string) => API_PREFIXES.some((pre) => p === pre || p.start
 
 export function createApp(deps: AppDeps): Express {
   const app = express();
+  app.disable('x-powered-by');
   const logger = deps.logger ?? noopLogger;
   // Behind Railway's TLS proxy, trust X-Forwarded-* so Secure cookies behave.
   if (deps.cookieSecure) app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.set({
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'strict-origin-when-cross-origin',
+    });
+    next();
+  });
   // Credentialed CORS only matters in the two-service deploy (a web origin is set).
   app.use(cors(deps.webOrigin));
   // The Stripe webhook needs the RAW bytes (the signature covers them) — mount it
@@ -176,6 +185,7 @@ export function createApp(deps: AppDeps): Express {
       magicSecret: deps.magicSecret ?? 'amabo-dev-magic-secret',
       // Default on for local/test convenience; index.ts forces it false in production.
       magicDevEcho: deps.magicDevEcho ?? true,
+      billing: deps.billing,
     }),
   );
 
@@ -197,6 +207,8 @@ export function createApp(deps: AppDeps): Express {
   // the auth gate (so visiting `/sky` etc. returns the app, not a 401).
   if (deps.staticDir) {
     const dir = deps.staticDir;
+    // Vite names built assets by content hash, so they can be cached for good.
+    app.use('/assets', express.static(path.join(dir, 'assets'), { immutable: true, maxAge: '1y' }));
     app.use(express.static(dir));
     app.get(/.*/, (req, res, next) => {
       if (req.method !== 'GET' || isApiPath(req.path)) return next();
@@ -256,6 +268,13 @@ export function createApp(deps: AppDeps): Express {
   );
 
   const onError: ErrorRequestHandler = (err, req, res, _next) => {
+    // The caller's mistake, not ours: a malformed or oversized body (body-parser says
+    // which), or text Postgres cannot store (22021/22P02). No alarm, no 500.
+    const status = Number(err?.status);
+    const pgCode = String(err?.cause?.code ?? err?.code ?? '');
+    if ((status >= 400 && status < 500) || pgCode === '22021' || pgCode === '22P02') {
+      return void res.status(status || 400).json({ error: 'bad request' });
+    }
     // Every unhandled route error lands here: one clear log line + one monitor event.
     logger.child('http').error('unhandled request error', {
       method: req.method,

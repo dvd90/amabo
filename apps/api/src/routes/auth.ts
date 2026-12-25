@@ -19,6 +19,7 @@ import {
 import { requireAuth, requireCsrf } from '../auth/middleware.js';
 import { makeMagicToken, verifyMagicToken } from '../auth/magic.js';
 import type { Mailer } from '../auth/mailer.js';
+import type { BillingPort } from '../billing/port.js';
 import { noopLogger, type Logger } from '../logger.js';
 import type { Repository, UserRecord } from '../repo/types.js';
 import { byIp, rateLimit } from '../rateLimit.js';
@@ -58,6 +59,8 @@ export interface AuthDeps {
    * `/auth/google/callback` works.
    */
   callbackOverride?: string;
+  /** The till, if open: a departing Light's subscription must end with the account. */
+  billing?: BillingPort;
   /** Where sign-in failures get said out loud (they are invisible to the caller by design). */
   logger?: Logger;
 }
@@ -296,6 +299,23 @@ export function authRouter(deps: AuthDeps): Router {
         const confirm = String(req.body?.confirm ?? '');
         if (confirm.toLowerCase() !== req.user!.email.toLowerCase()) {
           return res.status(400).json({ error: 'type your account email to confirm' });
+        }
+        // The till first: once the account is gone nobody can cancel from inside, so if
+        // Stripe cannot be reached we keep the account and say so.
+        const customerId = req.user!.stripeCustomerId;
+        if (customerId) {
+          try {
+            if (!deps.billing) throw new Error('the till is closed but this Light has a customer');
+            await deps.billing.deleteCustomer(customerId);
+          } catch (err) {
+            log.error('account deletion stopped: could not end the subscription', {
+              userId: req.user!.id,
+              err,
+            });
+            return res
+              .status(502)
+              .json({ error: 'could not put out your Lantern — nothing was deleted, try again' });
+          }
         }
         await repo.deleteUser(req.user!.id);
         clearSessionCookies(res);

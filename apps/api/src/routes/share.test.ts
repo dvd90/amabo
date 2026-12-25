@@ -1,4 +1,5 @@
 import { RESONANCE } from '@amabo/engine';
+import { SLOTS } from '@amabo/shared';
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
@@ -340,5 +341,84 @@ describe('introductions leave a trace (M-I)', () => {
       .set('x-csrf-token', u.csrf)
       .send({});
     expect(again.status).toBe(200);
+  });
+});
+
+describe('the doors between Lights hold', () => {
+  const share = async (u: Awaited<ReturnType<typeof makeCreature>>, kind: string) =>
+    (await u.agent.post(`/creatures/${u.id}/share`).set('x-csrf-token', u.csrf).send({ kind })).body
+      .token as string;
+  const guest = async (app: Express) => {
+    const u = await login(app, 'guest');
+    const made = await u.agent.post('/creatures').set('x-csrf-token', u.csrf).send({ name: 'Bo' });
+    const post = (path: string, body: object = {}) =>
+      u.agent.post(path).set('x-csrf-token', u.csrf).send(body);
+    return { ...u, id: made.body.id as string, post };
+  };
+
+  it('a visit cannot be pumped', async () => {
+    const { app } = setup();
+    const token = await share(await makeCreature(app), 'visit');
+    const seen = [];
+    for (let i = 0; i < 11; i++) seen.push((await request(app).post(`/visit/${token}`)).status);
+    expect(seen.slice(0, 10).every((s) => s === 200)).toBe(true);
+    expect(seen[10]).toBe(429);
+  });
+
+  it('a meeting on a pass settles before it can happen again', async () => {
+    const { app, setNow } = setup();
+    const token = await share(await makeCreature(app), 'meet');
+    const g = await guest(app);
+    expect((await g.post(`/creatures/${g.id}/meet`, { token })).status).toBe(200);
+    expect((await g.post(`/creatures/${g.id}/meet`, { token })).status).toBe(429);
+    setNow(1_000_000 + RESONANCE.pairCooldownMinutes * 60_000 + 1);
+    expect((await g.post(`/creatures/${g.id}/meet`, { token })).status).toBe(200);
+  });
+
+  it('a block closes meetings and entrusting, without saying so', async () => {
+    const { app } = setup();
+    const host = await makeCreature(app);
+    const token = await share(host, 'meet');
+    const g = await guest(app);
+    await host.agent
+      .post('/block')
+      .set('x-csrf-token', host.csrf)
+      .send({ blockedUserId: g.userId });
+    expect((await g.post(`/creatures/${g.id}/meet`, { token })).status).toBe(404);
+    const sent = await g.post(`/creatures/${g.id}/rehome`, { toEmail: 'host@example.com' });
+    expect(sent.status).toBe(404);
+  });
+
+  it('an ended light is not met, visited or entrusted', async () => {
+    const { app, repo } = setup();
+    const host = await makeCreature(app);
+    const [meet, visit] = [await share(host, 'meet'), await share(host, 'visit')];
+    const g = await guest(app);
+    const rec = (await repo.getCreature(host.id, host.userId))!;
+    await repo.saveCreature({ ...rec, state: { ...rec.state, alive: false } });
+
+    expect((await g.post(`/creatures/${g.id}/meet`, { token: meet })).status).toBe(409);
+    expect((await request(app).post(`/visit/${visit}`)).status).toBe(404);
+    const sent = await host.agent
+      .post(`/creatures/${host.id}/rehome`)
+      .set('x-csrf-token', host.csrf)
+      .send({ toEmail: 'guest@example.com' });
+    expect(sent.status).toBe(409);
+  });
+
+  it('a gift waits until the shelf has room', async () => {
+    const { app } = setup();
+    const host = await makeCreature(app);
+    const g = await guest(app);
+    for (let i = 1; i < SLOTS.free; i++) await g.post('/creatures', { name: `G${i}` });
+    await host.agent
+      .post(`/creatures/${host.id}/rehome`)
+      .set('x-csrf-token', host.csrf)
+      .send({ toEmail: 'guest@example.com' });
+    const [offer] = (await g.agent.get('/rehomes/incoming')).body.incoming;
+    const full = await g.post(`/rehome/${offer.id}/confirm`);
+    expect(full.status).toBe(403);
+    expect(full.body.error).toMatch(/shelf/);
+    expect((await g.agent.get('/rehomes/incoming')).body.incoming).toHaveLength(1);
   });
 });

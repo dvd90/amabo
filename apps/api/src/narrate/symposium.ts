@@ -24,6 +24,8 @@ export interface SymposiumContext {
   outline: GatherResult;
   /** What the Light asked them to speak of (a short theme), if any. */
   topic?: string;
+  /** The host — whose ledger line a model-voiced gathering lands on. */
+  ownerId?: string | null;
 }
 
 export interface SymposiumNarrator {

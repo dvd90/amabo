@@ -1,7 +1,7 @@
 /**
  * cron/notify.ts — the world's heartbeat while nobody looks (M-C + M-M). The app is lazy (no always-on
  * worker), so a Railway cron runs this on an interval (~every 30 min): for each
- * subscribed Light it catches their creatures up to now, asks `decideNotification` what
+ * subscribed Light it looks at their creatures as they are now, asks `decideNotification` what
  * (if anything) is worth a ping, and sends it via web-push. Dead endpoints (404/410)
  * are pruned; a per-device cooldown lives in the decision.
  *
@@ -21,7 +21,8 @@ import {
 } from '../notify/decide.js';
 import { DrizzleRepository } from '../repo/drizzle.js';
 import type { PushSubscriptionRecord } from '../repo/types.js';
-import { catchUp } from '../service/catchup.js';
+import { modelBudget } from '../narrate/budget.js';
+import { preview } from '../service/catchup.js';
 import { extendChronicle, makeChronicler } from '../service/chronicle.js';
 
 const logger = envLogger();
@@ -45,13 +46,13 @@ async function main(): Promise<void> {
   const startedAt = now;
   // The same voice and the same fences as the server: breaker-shared, ledgered.
   const llm = buildLlmClient(logger);
-  const chronicler = makeChronicler(
-    llm,
+  const budget = modelBudget({
     repo,
-    logger,
-    () => Date.now(),
-    Number(process.env.NARRATION_DAILY_CAP ?? 2000),
-  );
+    clock: () => Date.now(),
+    callsPerDay: Number(process.env.NARRATION_DAILY_CAP ?? 2000),
+    provider: llm?.provider ?? 'local',
+  });
+  const chronicler = makeChronicler(llm, budget, logger);
 
   const allSubs = await repo.listPushSubscriptions();
   const byUser = new Map<string, PushSubscriptionRecord[]>();
@@ -73,7 +74,8 @@ async function main(): Promise<void> {
     const recs = await repo.listCreaturesByOwner(userId);
     const cands: NotifyCandidate[] = [];
     for (const rec of recs) {
-      const { record } = await catchUp(repo, rec, now);
+      // A glance, never a commit: the gap belongs to the Light who opens the creature.
+      const record = preview(rec, now);
       cands.push({ name: record.name, state: record.state, lastSeenAt: record.lastSeenAt });
     }
 

@@ -23,12 +23,20 @@ export function pushRouter(deps: {
         if (!owner) return res.status(401).json({ error: 'authentication required' });
         const sub = req.body?.subscription;
         const keys = sub?.keys;
-        if (typeof sub?.endpoint !== 'string' || !keys?.p256dh || !keys?.auth) {
+        // The cron POSTs to this address later: only a real https push service will do.
+        const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint : '';
+        if (
+          !endpoint.startsWith('https://') ||
+          !URL.canParse(endpoint) ||
+          endpoint.length > 2048 ||
+          !keys?.p256dh ||
+          !keys?.auth
+        ) {
           return res.status(400).json({ error: 'invalid subscription' });
         }
         await repo.addPushSubscription({
           userId: owner,
-          endpoint: sub.endpoint,
+          endpoint,
           p256dh: String(keys.p256dh),
           auth: String(keys.auth),
         });
@@ -43,7 +51,8 @@ export function pushRouter(deps: {
     void (async () => {
       try {
         const endpoint = String(req.body?.endpoint ?? '');
-        if (endpoint) await repo.deletePushSubscription(endpoint);
+        const owner = getOwner(req);
+        if (endpoint && owner) await repo.deletePushSubscription(endpoint, owner);
         return res.json({ unsubscribed: true });
       } catch (err) {
         next(err);

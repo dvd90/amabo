@@ -5,13 +5,7 @@
  * secrets are absent (local dev only). The AI narrator lands in M6.
  */
 
-import {
-  directLife,
-  generatePersona,
-  localDirection,
-  localPersona,
-  type DirectInput,
-} from '@amabo/ai';
+import { directLife, localDirection, type DirectInput } from '@amabo/ai';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -27,6 +21,8 @@ import { consoleMailer, resendMailer, type Mailer } from './auth/mailer.js';
 import { randomSeed, systemClock } from './clock.js';
 import { makeDb } from './db/client.js';
 import { aiNarrator } from './narrate/ai.js';
+import { modelBudget, type ModelBudget } from './narrate/budget.js';
+import { modelSoul } from './narrate/soul.js';
 import { meteredNarrator } from './narrate/metered.js';
 import { localNarrator } from './narrate/port.js';
 import type { Narrator } from './narrate/port.js';
@@ -119,12 +115,14 @@ function buildNarrator(
 /** The Symposium voice: the same LLM client (with a local fallback), else local. */
 function buildSymposiumNarrator(
   llm: ReturnType<typeof buildLlmClient>,
+  budget: ModelBudget,
   logger: Logger,
 ): SymposiumNarrator {
   if (llm)
     return aiSymposiumNarrator(
       llm.client,
       localSymposiumNarrator,
+      budget,
       logger.child('narration:symposium', { provider: llm.provider }),
     );
   return localSymposiumNarrator;
@@ -180,6 +178,16 @@ function magicSecret(logger: Logger): string {
 function buildAuthProvider(logger: Logger): AuthProvider {
   const { id, secret } = googleCreds();
   if (id && secret) return new GoogleAuthProvider(id, secret);
+  if (process.env.NODE_ENV === 'production') {
+    // The fake provider signs anyone in as anyone. In production, no creds = no Google.
+    logger.warn('Google creds not set — Google sign-in is off (email links still work)');
+    return {
+      authUrl: () => '/?auth_error=google',
+      exchange: async () => {
+        throw new Error('google sign-in is not configured');
+      },
+    };
+  }
   logger.warn(
     'Google creds not set (GOOGLE_CLIENT_ID/SECRET or GOOGLE_OAUTH_ID/SECRET) — using fake auth provider (local only)',
   );
@@ -222,10 +230,13 @@ if (process.env.NODE_ENV !== 'test') {
   );
 
   // The last resort: crashes that escaped every handler still leave one clear line
-  // (and one monitor event) before the process dies or the promise evaporates.
+  // (and one monitor event) before the process dies or the promise evaporates. After an
+  // uncaught exception the process is in an unknown state, so it leaves and Railway
+  // starts a clean one; the short wait lets the monitor event out.
   process.on('uncaughtException', (err) => {
     logger.child('process').error('uncaught exception', { err });
     monitor.capture(err);
+    setTimeout(() => process.exit(1), 1000);
   });
   process.on('unhandledRejection', (reason) => {
     logger.child('process').error('unhandled promise rejection', { err: reason });
@@ -246,80 +257,30 @@ if (process.env.NODE_ENV !== 'test') {
   if (!billing) boot.warn('Stripe vars not set — the till is closed (free mode)');
   else boot.info('the till is open (Stripe configured)');
 
-  // The Soulmark (STORY.md §8½): LLM-elaborated when a provider is awake (a birth is
-  // a milestone), always falling back to the seeded local mark; model calls land in
-  // the same cost ledger as narration.
-  const soulLog = logger.child('soulmark');
-  const condenseSoul = async (input: {
-    id: string;
-    name: string;
-    seed: number;
-    ownerId: string | null;
-  }) => {
-    if (!llm) return localPersona(input);
-    const out = await generatePersona(input, llm.client);
-    if (out.source === 'local') {
-      // The model was asked and could not answer (error or invalid shape) — the
-      // seeded mark stood in. The birth still worked; ops should still know.
-      soulLog.warn('model soulmark failed — the seeded mark stands in', {
-        provider: llm.provider,
-        creature: input.name,
-        reason: out.reason ?? null,
-      });
-    }
-    if (out.source === 'model') {
-      await repo.addTelemetry([
-        {
-          name: 'narration',
-          anonId: null,
-          userId: input.ownerId,
-          at: systemClock(),
-          props: {
-            mode: 'persona',
-            provider: llm.provider,
-            inputTokens: out.usage?.inputTokens ?? null,
-            outputTokens: out.usage?.outputTokens ?? null,
-          },
-        },
-      ]);
-    }
-    return out.persona;
-  };
+  // Every model call below pays from one daily budget and lands in one cost ledger.
+  const budget = modelBudget({
+    repo,
+    clock: systemClock,
+    callsPerDay: Number(process.env.NARRATION_DAILY_CAP ?? 2000),
+    provider: llm?.provider ?? 'local',
+  });
+  const voiced = { provider: llm?.provider ?? 'local' };
 
   // The Little World director (STORY.md §8¾): LLM-voiced when a provider is awake,
-  // sharing the narration breaker so a dealt day can never bust the budget; model
-  // calls land in the same cost ledger (mode 'world'). Seeded local otherwise.
-  const worldLog = logger.child('world');
-  const dailyCap = Number(process.env.NARRATION_DAILY_CAP ?? 2000);
+  // seeded local otherwise and on any failure.
+  const worldLog = logger.child('world', voiced);
   const direct = async (input: DirectInput & { ownerId: string | null }) => {
     if (!llm) return localDirection(input);
     try {
-      const since = systemClock() - 24 * 60 * 60 * 1000;
-      if ((await repo.countTelemetry('narration', { since })) >= dailyCap) {
-        return localDirection(input);
-      }
+      if (!(await budget.open())) return localDirection(input);
       const out = await directLife(input, llm.client);
       if (out.source === 'local') {
         worldLog.warn('model direction fell back to the seeded way', {
-          provider: llm.provider,
           creature: input.name,
           reason: out.reason ?? null,
         });
       } else {
-        await repo.addTelemetry([
-          {
-            name: 'narration',
-            anonId: null,
-            userId: input.ownerId,
-            at: systemClock(),
-            props: {
-              mode: 'world',
-              provider: llm.provider,
-              inputTokens: out.usage?.inputTokens ?? null,
-              outputTokens: out.usage?.outputTokens ?? null,
-            },
-          },
-        ]);
+        await budget.record('world', input.ownerId, out.usage);
       }
       return out;
     } catch (err) {
@@ -329,18 +290,18 @@ if (process.env.NODE_ENV !== 'test') {
   };
 
   // The chronicler (STORY.md §8⅞): shared with the notify cron via the service.
-  const chronicler = makeChronicler(llm, repo, logger, systemClock, dailyCap);
+  const chronicler = makeChronicler(llm, budget, logger);
 
   const app = createApp({
     repo,
     clock: systemClock,
     seed: randomSeed,
     narrator: buildNarrator(llm, repo, monitor, logger),
-    condenseSoul,
+    condenseSoul: llm ? modelSoul(llm.client, budget, logger.child('soulmark', voiced)) : undefined,
     direct,
     chronicler,
     billing,
-    symposiumNarrator: buildSymposiumNarrator(llm, logger),
+    symposiumNarrator: buildSymposiumNarrator(llm, budget, logger),
     authProvider: buildAuthProvider(boot),
     mailer,
     magicSecret: magicSecret(boot),
@@ -365,10 +326,15 @@ if (process.env.NODE_ENV !== 'test') {
     starSigner: buildStarSigner(boot),
   });
   const port = Number(process.env.PORT ?? 3000);
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     boot.info('amabo api listening', {
       port,
       version: process.env.RAILWAY_GIT_COMMIT_SHA ?? process.env.AMABO_VERSION ?? 'dev',
     });
+  });
+  // A redeploy asks politely first: finish what is in flight, then go.
+  process.on('SIGTERM', () => {
+    boot.info('SIGTERM — finishing open requests');
+    server.close(() => process.exit(0));
   });
 }

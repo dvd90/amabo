@@ -29,17 +29,27 @@ export interface BillingDeps {
 
 /** Authed till surfaces (mounted behind requireAuth + requireCsrf). */
 export function billingRouter(deps: BillingDeps): Router {
-  const { repo, billing, webOrigin } = deps;
+  const { billing, webOrigin } = deps;
   const router = Router();
 
   router.post('/billing/checkout', (req: Request, res: Response, next) => {
     void (async () => {
       try {
         if (!billing) return res.status(503).json({ error: 'the till is not open yet' });
-        const { url } = await billing.createCheckout(req.user!.email, req.user!.id, {
-          successUrl: `${webOrigin}/?lantern=lit`,
-          cancelUrl: `${webOrigin}/?lantern=unlit`,
-        });
+        const customerId = req.user!.stripeCustomerId;
+        // Already lit: a second checkout would charge twice. Show the one they have.
+        if (customerId && req.user!.entitlements.tier === 'lantern') {
+          return res.json(await billing.createPortal(customerId, `${webOrigin}/`));
+        }
+        const { url } = await billing.createCheckout(
+          req.user!.email,
+          req.user!.id,
+          {
+            successUrl: `${webOrigin}/?lantern=lit`,
+            cancelUrl: `${webOrigin}/?lantern=unlit`,
+          },
+          customerId,
+        );
         return res.json({ url });
       } catch (err) {
         next(err);
@@ -61,7 +71,6 @@ export function billingRouter(deps: BillingDeps): Router {
     })();
   });
 
-  void repo;
   return router;
 }
 
@@ -91,8 +100,9 @@ export function billingWebhookRouter(deps: BillingDeps): Router {
             return res.status(400).json({ error: 'bad signature' });
           }
 
-          // Idempotent: each event id lands exactly once, replays are acknowledged no-ops.
-          if (!(await repo.markStripeEventSeen(event.id, clock()))) {
+          // Idempotent: replays are acknowledged no-ops. The id is marked only AFTER the
+          // write below lands — a failure answers 500 and Stripe's retry gets a real try.
+          if (await repo.hasStripeEvent(event.id)) {
             return res.json({ received: true, replay: true });
           }
 
@@ -118,7 +128,11 @@ export function billingWebhookRouter(deps: BillingDeps): Router {
             if (user) {
               const status = String(obj['status'] ?? '');
               const lit = status === 'active' || status === 'trialing';
-              const end = Number(obj['current_period_end']);
+              // Newer Stripe API versions carry the period on the item, not the subscription.
+              const items = obj['items'] as
+                | { data?: { current_period_end?: number }[] }
+                | undefined;
+              const end = Number(obj['current_period_end'] ?? items?.data?.[0]?.current_period_end);
               await repo.setEntitlements(user.id, {
                 tier: lit ? 'lantern' : 'free',
                 renewsAt: lit && Number.isFinite(end) ? end * 1000 : null,
@@ -136,6 +150,7 @@ export function billingWebhookRouter(deps: BillingDeps): Router {
               log.info('lantern out (subscription deleted)', { userId: user.id });
             }
           }
+          await repo.markStripeEventSeen(event.id, clock());
           // Unknown event types are acknowledged so Stripe stops retrying them.
           return res.json({ received: true });
         } catch (err) {

@@ -48,6 +48,14 @@ amabo/
 v1 is **lazy**: the Amarium only advances when observed. Persist `lastTickAt`; on any
 read, deterministically replay the gap, persist, and (on `peek`) narrate it.
 
+One exception: a **glance** — the roster (`GET /creatures`), the Chronicle, the notify
+cron — computes the present with `preview` and saves nothing. If a glance persisted, the
+dashboard would swallow the very gap that opening a creature is meant to tell. Commits go
+through `catchUp`: state, events and any star in one transaction, applied only if the
+creature still stands at the tick it was read at, so two readers never replay one gap twice.
+Care is serialised per Light in-process (`service/serial.ts`); a second API instance would
+need a Postgres advisory lock there.
+
 ```
  open the Amarium
         │
@@ -202,6 +210,7 @@ pattern drops in).
 
 | Method | Route | Does |
 |--------|-------|------|
+| GET  | `/creatures` | The roster, as it is now — a glance, nothing persisted (§3). |
 | POST | `/creatures` | Condense a Mote (random seed). |
 | GET  | `/creatures/:id` | Catch-up `advance`, persist, return state. |
 | POST | `/creatures/:id/peek` | Catch-up + `narrate` the gap → journal + mood. |
@@ -422,8 +431,9 @@ Add `owner_id` to `creatures` (and keep `stars`/journal owner-scoped via the cre
 
 ### Security & safety
 httpOnly/SameSite cookies + CSRF; capability tokens for all shares (scoped, revocable,
-expiring); visits read-mostly; rehome double-confirmed and audited; report/block on
-every social surface; owner-scoped queries everywhere; age-gating where required. The
+expiring — a month at most); visits read-mostly and rate-limited; rehome double-confirmed
+and audited, void once the sender no longer keeps the creature, and needing room on the
+receiving shelf; report/block on every social surface; owner-scoped queries everywhere; age-gating where required. The
 engine stays pure — only `resonate` is added there, and it touches no I/O.
 
 **Rate limits** (`apps/api/src/rateLimit.ts` — an in-process sliding window, no

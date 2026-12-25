@@ -54,6 +54,17 @@ describe('the funnel (L1) — POST /telemetry + server-side beats', () => {
     expect(flood.status).toBe(400);
   });
 
+  it('refuses the beats only the server may write — above all the narration ledger', async () => {
+    const { repo, app } = setup();
+    for (const name of ['narration', 'signup', 'creature_created', 'care_action', 'peek']) {
+      const res = await request(app)
+        .post('/telemetry')
+        .send({ anonId: 'a1', events: [{ name }] });
+      expect(res.status).toBe(400);
+      expect(await repo.countTelemetry(name, { since: 0 })).toBe(0);
+    }
+  });
+
   it('hears the server-side beats: signup once, creature_created, care_action, peek', async () => {
     const { repo, app } = setup();
     const u = await login(app, 'light');

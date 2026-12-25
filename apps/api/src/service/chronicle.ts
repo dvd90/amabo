@@ -20,7 +20,10 @@ import {
 import { CHRONICLE, bondDeltaFor, deriveSeed, mulberry32, rollEncounters } from '@amabo/engine';
 import type { LlmChoice } from '../llm.js';
 import type { Logger } from '../logger.js';
+import type { ModelBudget } from '../narrate/budget.js';
 import type { Repository } from '../repo/types.js';
+import { isActive, preview } from './catchup.js';
+import { serialize } from './serial.js';
 
 /** A first read (or a long-dead shelf) chronicles at most ~2 days back. */
 export const LOOKBACK_CAP_MS = 8 * CHRONICLE.minGapMs;
@@ -33,18 +36,27 @@ export type Chronicler = (
  * Extend the book if enough dark has passed: roll encounters, voice them, persist
  * pages + standings + bond threads. Idempotent per gap — the next roll starts at
  * the last written page. Returns how many pages were written (0 = the gap was
- * short, the company too small, or chance kept them apart).
+ * short, the company too small, or chance kept them apart). One writer per shelf at a
+ * time, so opening the book while the dashboard loads cannot write the same page twice.
  */
-export async function extendChronicle(
+export function extendChronicle(
   repo: Repository,
   chronicler: Chronicler,
   owner: string | null,
   now: number,
 ): Promise<number> {
-  const all = await repo.listCreaturesByOwner(owner);
-  const active = all.filter(
-    (c) => c.state.alive && c.graduatedAt === null && c.archivedAt === null,
-  );
+  return serialize(`chronicle:${owner}`, () => writePages(repo, chronicler, owner, now));
+}
+
+async function writePages(
+  repo: Repository,
+  chronicler: Chronicler,
+  owner: string | null,
+  now: number,
+): Promise<number> {
+  const active = (await repo.listCreaturesByOwner(owner))
+    .map((c) => preview(c, now))
+    .filter(isActive);
   if (active.length < 2) return 0;
 
   const last = await repo.lastChronicleAt(owner);
@@ -110,19 +122,14 @@ export async function extendChronicle(
  */
 export function makeChronicler(
   llm: LlmChoice | null,
-  repo: Repository,
+  budget: ModelBudget,
   logger: Logger,
-  clock: () => number,
-  dailyCap: number,
 ): Chronicler {
   const log = logger.child('chronicle');
   return async (input) => {
     if (!llm) return localChronicle(input);
     try {
-      const since = clock() - 24 * 60 * 60 * 1000;
-      if ((await repo.countTelemetry('narration', { since })) >= dailyCap) {
-        return localChronicle(input);
-      }
+      if (!(await budget.open())) return localChronicle(input);
       const out = await voiceChronicle(input, llm.client);
       if (out.source === 'local') {
         log.warn('model chronicle fell back to the local book', {
@@ -130,20 +137,7 @@ export function makeChronicler(
           reason: out.reason ?? null,
         });
       } else {
-        await repo.addTelemetry([
-          {
-            name: 'narration',
-            anonId: null,
-            userId: input.ownerId,
-            at: clock(),
-            props: {
-              mode: 'chronicle',
-              provider: llm.provider,
-              inputTokens: out.usage?.inputTokens ?? null,
-              outputTokens: out.usage?.outputTokens ?? null,
-            },
-          },
-        ]);
+        await budget.record('chronicle', input.ownerId, out.usage);
       }
       return out;
     } catch (err) {

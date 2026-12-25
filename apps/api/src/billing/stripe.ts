@@ -33,7 +33,7 @@ export function stripeBilling(cfg: StripeConfig, fetchFn: typeof fetch = fetch):
   };
 
   return {
-    async createCheckout(customerEmail, userId, urls) {
+    async createCheckout(customerEmail, userId, urls, customerId) {
       const session = (await api('checkout/sessions', {
         mode: 'subscription',
         'line_items[0][price]': cfg.priceId,
@@ -42,7 +42,7 @@ export function stripeBilling(cfg: StripeConfig, fetchFn: typeof fetch = fetch):
         cancel_url: urls.cancelUrl,
         // The webhook maps the paid session back to this Light.
         client_reference_id: userId,
-        customer_email: customerEmail,
+        ...(customerId ? { customer: customerId } : { customer_email: customerEmail }),
       })) as { url: string };
       return { url: session.url };
     },
@@ -53,6 +53,15 @@ export function stripeBilling(cfg: StripeConfig, fetchFn: typeof fetch = fetch):
         return_url: returnUrl,
       })) as { url: string };
       return { url: session.url };
+    },
+
+    async deleteCustomer(customerId) {
+      const res = await fetchFn(
+        `https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}`,
+        { method: 'DELETE', headers: { authorization: `Bearer ${cfg.secretKey}` } },
+      );
+      // 404: already gone at Stripe, which is what we wanted.
+      if (!res.ok && res.status !== 404) throw new Error(`stripe customer delete → ${res.status}`);
     },
 
     verifyWebhook(payload, signatureHeader, nowMs) {

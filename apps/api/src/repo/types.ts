@@ -230,6 +230,16 @@ export interface Repository {
   /** Lay an ended light to rest (the route guards that it IS ended; owner-scoped). */
   archiveCreature(id: string, ownerId: string | null, at: number): Promise<void>;
   saveCreature(rec: CreatureRecord): Promise<void>;
+  /**
+   * Commit a replayed gap — state, events and any Star — in one transaction, only if the
+   * creature still stands at `prev`'s tick. Null when another reader got there first.
+   */
+  commitCatchUp(
+    prev: CreatureRecord,
+    next: CreatureRecord,
+    events: SimEvent[],
+    star: Omit<StarRecord, 'id'> | null,
+  ): Promise<{ star: StarRecord | null } | null>;
   appendEvents(
     creatureId: string,
     events: SimEvent[],
@@ -271,7 +281,10 @@ export interface Repository {
   getRehome(id: string): Promise<RehomeRecord | null>;
   /** Pending rehomes addressed to this user (the accept inbox). */
   listIncomingRehomes(userId: string): Promise<IncomingRehome[]>;
-  /** Confirm one side; when both sides have confirmed, ownership transfers atomically. */
+  /**
+   * Confirm one side; when both have, ownership transfers atomically. Null when the offer
+   * is stale — the sender no longer keeps the creature, so there is nothing to give.
+   */
   confirmRehome(id: string, userId: string, at: number): Promise<RehomeRecord | null>;
   addBlock(userId: string, blockedUserId: string, at: number): Promise<void>;
   /** True if either Light has blocked the other (used to gate cross-owner gatherings). */
@@ -324,8 +337,9 @@ export interface Repository {
   listKeepsakes(ownerId: string | null, limit: number): Promise<KeepsakeRecord[]>;
   /** All the owner's standings, most recently refreshed first. */
   listStandings(ownerId: string | null, limit: number): Promise<StandingRecord[]>;
-  /** True the FIRST time an event id is seen — webhook idempotency. */
-  markStripeEventSeen(id: string, at: number): Promise<boolean>;
+  /** Webhook idempotency: check before acting, mark only once the write has landed. */
+  hasStripeEvent(id: string): Promise<boolean>;
+  markStripeEventSeen(id: string, at: number): Promise<void>;
 
   // The funnel (L1) + the narration ledger (L3)
   addTelemetry(rows: Omit<TelemetryRecord, 'id'>[]): Promise<void>;
@@ -360,6 +374,7 @@ export interface Repository {
   ): Promise<PushSubscriptionRecord>;
   /** All subscriptions — the cron groups these by user to decide who to ping. */
   listPushSubscriptions(): Promise<PushSubscriptionRecord[]>;
-  deletePushSubscription(endpoint: string): Promise<void>;
+  /** Forget a device; `userId` limits it to that Light's own (the cron prunes any). */
+  deletePushSubscription(endpoint: string, userId?: string): Promise<void>;
   touchPushNotified(id: string, at: number): Promise<void>;
 }

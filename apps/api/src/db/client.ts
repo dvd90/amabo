@@ -4,6 +4,7 @@
  */
 
 import { drizzle } from 'drizzle-orm/node-postgres';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import * as schema from './schema.js';
 
@@ -12,4 +13,5 @@ export function makeDb(connectionString: string) {
   return drizzle(pool, { schema });
 }
 
-export type Db = ReturnType<typeof makeDb>;
+/** Any Postgres-speaking Drizzle handle: the pool, a transaction, or the tests' PGlite. */
+export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;

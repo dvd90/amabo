@@ -63,6 +63,10 @@ import type {
 
 type Row = typeof creatures.$inferSelect;
 
+/** Postgres throws on a malformed uuid; to a caller, an id that cannot exist is just absent. */
+const isUuid = (id: string): boolean =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
 function rowToRecord(row: Row): CreatureRecord {
   const state: CreatureState = {
     seed: row.seed,
@@ -133,6 +137,7 @@ export class DrizzleRepository implements Repository {
   }
 
   async getCreature(id: string, ownerId: string | null): Promise<CreatureRecord | null> {
+    if (!isUuid(id)) return null;
     const [row] = await this.db
       .select()
       .from(creatures)
@@ -155,6 +160,32 @@ export class DrizzleRepository implements Repository {
       .update(creatures)
       .set({ ...stateColumns(rec.state), graduatedAt: rec.graduatedAt })
       .where(eq(creatures.id, rec.id));
+  }
+
+  async commitCatchUp(
+    prev: CreatureRecord,
+    next: CreatureRecord,
+    events: SimEvent[],
+    star: Omit<StarRecord, 'id'> | null,
+  ): Promise<{ star: StarRecord | null } | null> {
+    return this.db.transaction(async (tx) => {
+      // The row lock + the tick guard: a second reader waits, then matches nothing.
+      const claimed = await tx
+        .update(creatures)
+        .set({ ...stateColumns(next.state), graduatedAt: next.graduatedAt })
+        .where(
+          and(
+            eq(creatures.id, prev.id),
+            eq(creatures.lastTickAt, prev.state.lastTickAt),
+            isNull(creatures.graduatedAt),
+          ),
+        )
+        .returning({ id: creatures.id });
+      if (claimed.length === 0) return null;
+      const inTx = new DrizzleRepository(tx);
+      await inTx.appendEvents(prev.id, events, 'sim');
+      return { star: star ? await inTx.addStar(star) : null };
+    });
   }
 
   async markSeen(id: string, at: number): Promise<void> {
@@ -343,6 +374,7 @@ export class DrizzleRepository implements Repository {
   }
 
   async getUserById(id: string): Promise<UserRecord | null> {
+    if (!isUuid(id)) return null;
     const [row] = await this.db.select().from(users).where(eq(users.id, id)).limit(1);
     return row ? toUser(row) : null;
   }
@@ -443,6 +475,7 @@ export class DrizzleRepository implements Repository {
   }
 
   async getRehome(id: string): Promise<RehomeRecord | null> {
+    if (!isUuid(id)) return null;
     const [row] = await this.db.select().from(rehomes).where(eq(rehomes.id, id)).limit(1);
     return row ? toRehome(row) : null;
   }
@@ -459,28 +492,40 @@ export class DrizzleRepository implements Repository {
       .from(rehomes)
       .innerJoin(creatures, eq(rehomes.creatureId, creatures.id))
       .innerJoin(users, eq(rehomes.fromUserId, users.id))
-      .where(and(eq(rehomes.toUserId, userId), eq(rehomes.status, 'pending')));
+      .where(
+        and(
+          eq(rehomes.toUserId, userId),
+          eq(rehomes.status, 'pending'),
+          eq(creatures.ownerId, rehomes.fromUserId), // a stale offer is no offer
+        ),
+      );
   }
 
   async confirmRehome(id: string, userId: string, at: number): Promise<RehomeRecord | null> {
-    const r = await this.getRehome(id);
-    if (!r || r.status !== 'pending') return null;
-    const patch: Partial<typeof rehomes.$inferInsert> = {};
-    if (userId === r.fromUserId) patch.fromConfirmedAt = at;
-    else if (userId === r.toUserId) patch.toConfirmedAt = at;
-    else return null;
+    if (!isUuid(id)) return null;
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx.select().from(rehomes).where(eq(rehomes.id, id)).for('update');
+      if (!row || row.status !== 'pending') return null;
+      const r = toRehome(row);
+      const patch: Partial<typeof rehomes.$inferInsert> = {};
+      if (userId === r.fromUserId) patch.fromConfirmedAt = at;
+      else if (userId === r.toUserId) patch.toConfirmedAt = at;
+      else return null;
 
-    const bothConfirmed =
-      (r.fromConfirmedAt ?? patch.fromConfirmedAt) && (r.toConfirmedAt ?? patch.toConfirmedAt);
-    if (bothConfirmed) {
-      patch.status = 'completed';
-      await this.db
+      const bothConfirmed =
+        (r.fromConfirmedAt ?? patch.fromConfirmedAt) && (r.toConfirmedAt ?? patch.toConfirmedAt);
+      if (bothConfirmed) patch.status = 'completed';
+      // Only the one who still keeps it can give it: an older offer must never pull a
+      // creature out of the glass it has since moved to.
+      const kept = await tx
         .update(creatures)
-        .set({ ownerId: r.toUserId })
-        .where(eq(creatures.id, r.creatureId));
-    }
-    await this.db.update(rehomes).set(patch).where(eq(rehomes.id, id));
-    return (await this.getRehome(id))!;
+        .set({ ownerId: bothConfirmed ? r.toUserId : r.fromUserId })
+        .where(and(eq(creatures.id, r.creatureId), eq(creatures.ownerId, r.fromUserId)))
+        .returning({ id: creatures.id });
+      if (kept.length === 0) return null;
+      const [done] = await tx.update(rehomes).set(patch).where(eq(rehomes.id, id)).returning();
+      return toRehome(done!);
+    });
   }
 
   async addBlock(userId: string, blockedUserId: string, at: number): Promise<void> {
@@ -529,8 +574,15 @@ export class DrizzleRepository implements Repository {
     return rows.map(toPushSub);
   }
 
-  async deletePushSubscription(endpoint: string): Promise<void> {
-    await this.db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+  async deletePushSubscription(endpoint: string, userId?: string): Promise<void> {
+    await this.db
+      .delete(pushSubscriptions)
+      .where(
+        and(
+          eq(pushSubscriptions.endpoint, endpoint),
+          userId === undefined ? undefined : eq(pushSubscriptions.userId, userId),
+        ),
+      );
   }
 
   async touchPushNotified(id: string, at: number): Promise<void> {
@@ -556,6 +608,7 @@ export class DrizzleRepository implements Repository {
   }
 
   async getGathering(id: string, ownerId: string | null): Promise<GatheringRecord | null> {
+    if (!isUuid(id)) return null;
     const [row] = await this.db
       .select()
       .from(gatherings)
@@ -627,13 +680,13 @@ export class DrizzleRepository implements Repository {
     return row ? toUser(row) : null;
   }
 
-  async markStripeEventSeen(id: string, at: number): Promise<boolean> {
-    const inserted = await this.db
-      .insert(stripeEvents)
-      .values({ id, at })
-      .onConflictDoNothing()
-      .returning();
-    return inserted.length > 0;
+  async hasStripeEvent(id: string): Promise<boolean> {
+    const rows = await this.db.select().from(stripeEvents).where(eq(stripeEvents.id, id)).limit(1);
+    return rows.length > 0;
+  }
+
+  async markStripeEventSeen(id: string, at: number): Promise<void> {
+    await this.db.insert(stripeEvents).values({ id, at }).onConflictDoNothing();
   }
 
   async setPersona(id: string, persona: PersonaT): Promise<void> {

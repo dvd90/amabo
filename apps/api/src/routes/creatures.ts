@@ -29,7 +29,6 @@ import {
   InteractRequest,
   Manner,
   type CreatureViewT,
-  SLOTS,
   type PersonaT,
 } from '@amabo/shared';
 import { Router, type Request } from 'express';
@@ -37,7 +36,9 @@ import type { Clock, SeedSource } from '../clock.js';
 import type { Narrator } from '../narrate/port.js';
 import type { CreatureRecord, Repository } from '../repo/types.js';
 import { byIp, rateLimit } from '../rateLimit.js';
-import { catchUp } from '../service/catchup.js';
+import { catchUp, isEnded, preview } from '../service/catchup.js';
+import { serialize } from '../service/serial.js';
+import { shelfIsFull, shelfWidth } from '../service/shelf.js';
 
 /** Key a limiter by the signed-in Light (these routes all sit behind requireAuth). */
 const byOwner =
@@ -95,6 +96,12 @@ const asyncHandler =
   (req: Request, res: import('express').Response, next: import('express').NextFunction) =>
     fn(req, res).catch(next);
 
+/** A paging number from the query: whole, in range, or the default. */
+function pageParam(raw: unknown, fallback: number, max: number): number {
+  const n = Math.floor(Number(raw ?? fallback));
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, max) : fallback;
+}
+
 export function creaturesRouter(deps: CreatureDeps): Router {
   const { repo, clock, seed, narrator, getOwner, condenseSoul } = deps;
   const direct = deps.direct ?? (async (input) => localDirection(input));
@@ -114,7 +121,8 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     message: 'too many peeks at once — slow down and try again shortly',
   });
 
-  // The dashboard: all of the signed-in Light's creatures (caught up to now).
+  // The dashboard: all of the signed-in Light's creatures as they are now. A glance, not
+  // a look-in — nothing is saved, so opening one still finds its whole away-gap to tell.
   router.get(
     '/creatures',
     asyncHandler(async (req, res) => {
@@ -123,26 +131,12 @@ export function creaturesRouter(deps: CreatureDeps): Router {
       const now = clock();
       const creatures: (CreatureViewT & { needs: NeedFlag[] })[] = [];
       for (const rec of recs) {
-        const { record } = await catchUp(repo, rec, now);
+        const record = preview(rec, now);
         creatures.push({ ...toView(record), needs: needs(record.state) });
       }
       return res.json({ creatures });
     }),
   );
-
-  /** The shelf's width for this Light: the till widens it, never the soul (L5).
-   *  The Keeper's Key (users.unlocked, DB-only) removes the cap entirely. */
-  const shelfFor = (req: import('express').Request): number => {
-    if (req.user?.unlocked) return Number.POSITIVE_INFINITY;
-    return req.user?.entitlements.tier === 'lantern' ? SLOTS.lantern : SLOTS.free;
-  };
-
-  /** Living, present lights only — the shelf never counts the ascended or archived. */
-  const activeCount = async (owner: string | null): Promise<number> => {
-    const all = await repo.listCreaturesByOwner(owner);
-    return all.filter((c) => c.state.alive && c.graduatedAt === null && c.archivedAt === null)
-      .length;
-  };
 
   // Condense a Mote.
   router.post(
@@ -153,25 +147,30 @@ export function creaturesRouter(deps: CreatureDeps): Router {
       if ((req.user?.ageBand ?? null) === null) {
         return res.status(403).json({ error: 'age confirmation required' });
       }
-      // The shelf (L4/L5): capacity per tier, kindly enforced. Endings never count.
-      const cap = shelfFor(req);
-      if ((await activeCount(getOwner(req))) >= cap) {
+      const parsed = CreateCreatureRequest.safeParse(req.body);
+      const now = clock();
+      // The shelf (L4/L5): capacity per tier, kindly enforced. Counted and filled under
+      // one hold, so two requests cannot both take the last place.
+      const rec = await serialize(getOwner(req), async () => {
+        if (await shelfIsFull(repo, req.user, now)) return 'full' as const;
+        if (!parsed.success) return null;
+        return repo.createCreature({
+          ownerId: getOwner(req),
+          name: parsed.data.name,
+          // Honour the seed of the Mote met at the door, if the client passed one (§ funnel).
+          state: condenseMote(parsed.data.seed ?? seed(), now),
+        });
+      });
+      if (rec === 'full') {
+        const cap = shelfWidth(req.user);
         return res.status(403).json({
           error:
-            cap === SLOTS.free
-              ? `your shelf holds ${SLOTS.free} — the Keeper's Lantern widens it ✦`
-              : `your shelf holds ${cap} lights — lay one to rest to make room ✦`,
+            req.user?.entitlements.tier === 'lantern'
+              ? `your shelf holds ${cap} lights — lay one to rest to make room ✦`
+              : `your shelf holds ${cap} — the Keeper's Lantern widens it ✦`,
         });
       }
-      const parsed = CreateCreatureRequest.safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-      const now = clock();
-      const rec = await repo.createCreature({
-        ownerId: getOwner(req),
-        name: parsed.data.name,
-        // Honour the seed of the Mote met at the door, if the client passed one (§ funnel).
-        state: condenseMote(parsed.data.seed ?? seed(), now),
-      });
+      if (!rec) return res.status(400).json({ error: parsed.error!.flatten() });
       // Condensing it is the first look-in, so the away-gap starts from now (not null).
       await repo.markSeen(rec.id, now);
       rec.lastSeenAt = now;
@@ -191,14 +190,16 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     }),
   );
 
-  // Catch-up read.
+  // Catch-up read: the device already has this creature open.
   router.get(
     '/creatures/:id',
     asyncHandler(async (req, res) => {
-      const rec = await repo.getCreature(req.params.id!, getOwner(req));
-      if (!rec) return res.status(404).json({ error: 'not found' });
-      const { record } = await catchUp(repo, rec, clock());
-      return res.json({ ...toView(record), needs: needs(record.state) });
+      return serialize(getOwner(req), async () => {
+        const rec = await repo.getCreature(req.params.id!, getOwner(req));
+        if (!rec) return res.status(404).json({ error: 'not found' });
+        const { record } = await catchUp(repo, rec, clock());
+        return res.json({ ...toView(record), needs: needs(record.state) });
+      });
     }),
   );
 
@@ -207,15 +208,18 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     '/creatures/:id/peek',
     peekLimiter,
     asyncHandler(async (req, res) => {
-      const rec = await repo.getCreature(req.params.id!, getOwner(req));
-      if (!rec) return res.status(404).json({ error: 'not found' });
       const now = clock();
+      // Only the replay is held; the model call below must not keep care waiting.
+      const opened = await serialize(getOwner(req), async () => {
+        const rec = await repo.getCreature(req.params.id!, getOwner(req));
+        return rec && { rec, ...(await catchUp(repo, rec, now)) };
+      });
+      if (!opened) return res.status(404).json({ error: 'not found' });
+      const { rec, record, events, graduated } = opened;
       // The away-gap is measured from the last explicit LOOK-IN (lastSeenAt), not
-      // lastTickAt — background/dashboard catch-up advances lastTickAt to "now", which
-      // would otherwise make every open read as ~0 ("a moment in the dark").
+      // lastTickAt — a visit or a gathering also advances lastTickAt.
       const prevSeen = rec.lastSeenAt;
       const before = rec.state;
-      const { record, events, graduated } = await catchUp(repo, rec, now);
       // Record this as an explicit "look in" so the roster can show "Xh ago".
       await repo.markSeen(rec.id, now);
       record.lastSeenAt = now;
@@ -347,14 +351,18 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     '/creatures/:id/archive',
     asyncHandler(async (req, res) => {
       const owner = getOwner(req);
-      const rec = await repo.getCreature(req.params.id!, owner);
-      if (!rec) return res.status(404).json({ error: 'not found' });
-      const ended = rec.graduatedAt !== null || !rec.state.alive;
-      if (!ended) {
-        return res.status(409).json({ error: 'only an ended light can be laid to rest' });
-      }
-      await repo.archiveCreature(rec.id, owner, clock());
-      return res.json({ archived: true });
+      const now = clock();
+      return serialize(owner, async () => {
+        const rec = await repo.getCreature(req.params.id!, owner);
+        if (!rec) return res.status(404).json({ error: 'not found' });
+        if (!isEnded(preview(rec, now))) {
+          return res.status(409).json({ error: 'only an ended light can be laid to rest' });
+        }
+        // It may have gone out in the dark, unopened: save that ending before the farewell.
+        await catchUp(repo, rec, now);
+        await repo.archiveCreature(rec.id, owner, now);
+        return res.json({ archived: true });
+      });
     }),
   );
 
@@ -364,24 +372,25 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     asyncHandler(async (req, res) => {
       const parsed = InteractRequest.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-      const rec = await repo.getCreature(req.params.id!, getOwner(req));
-      if (!rec) return res.status(404).json({ error: 'not found' });
-
       const now = clock();
-      const { record } = await catchUp(repo, rec, now);
-      if (record.graduatedAt !== null) {
-        return res.status(409).json({ error: 'this creature has graduated' });
-      }
-      const action = parsed.data.action as InteractAction;
-      const { state, events } = interact(record.state, action);
-      const updated: CreatureRecord = { ...record, state };
-      await repo.saveCreature(updated);
-      await repo.appendEvents(updated.id, events, 'user');
-      await repo.recordInteraction(updated.id, action, now);
-      await repo.addTelemetry([
-        { name: 'care_action', anonId: null, userId: getOwner(req), at: now, props: { action } },
-      ]);
-      return res.json({ creature: toView(updated), events, needs: needs(updated.state) });
+      return serialize(getOwner(req), async () => {
+        const rec = await repo.getCreature(req.params.id!, getOwner(req));
+        if (!rec) return res.status(404).json({ error: 'not found' });
+        const { record } = await catchUp(repo, rec, now);
+        if (record.graduatedAt !== null) {
+          return res.status(409).json({ error: 'this creature has graduated' });
+        }
+        const action = parsed.data.action as InteractAction;
+        const { state, events } = interact(record.state, action);
+        const updated: CreatureRecord = { ...record, state };
+        await repo.saveCreature(updated);
+        await repo.appendEvents(updated.id, events, 'user');
+        await repo.recordInteraction(updated.id, action, now);
+        await repo.addTelemetry([
+          { name: 'care_action', anonId: null, userId: getOwner(req), at: now, props: { action } },
+        ]);
+        return res.json({ creature: toView(updated), events, needs: needs(updated.state) });
+      });
     }),
   );
 
@@ -390,27 +399,33 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     '/creatures/:id/multiply',
     asyncHandler(async (req, res) => {
       const owner = getOwner(req);
-      const rec = await repo.getCreature(req.params.id!, owner);
-      if (!rec) return res.status(404).json({ error: 'not found' });
       const now = clock();
-      const { record } = await catchUp(repo, rec, now);
-      if (!canMultiply(record.state)) {
-        return res.status(409).json({ error: 'not overflowing yet' });
-      }
-      // The split needs room too (L4) — overflow keeps; it simply waits for a shelf.
-      if ((await activeCount(owner)) >= shelfFor(req)) {
-        return res
-          .status(403)
-          .json({ error: 'no room on the shelf — lay a light to rest, or widen it one day ✦' });
-      }
-      const { parent, child } = multiply(record.state);
-      const updatedParent: CreatureRecord = { ...record, state: parent };
-      await repo.saveCreature(updatedParent);
-      const childRec = await repo.createCreature({
-        ownerId: owner,
-        name: `${record.name}'s half`,
-        state: child,
+      const split = await serialize(owner, async () => {
+        const rec = await repo.getCreature(req.params.id!, owner);
+        if (!rec) return { status: 404, error: 'not found' };
+        const { record } = await catchUp(repo, rec, now);
+        if (isEnded(record) || !canMultiply(record.state)) {
+          return { status: 409, error: 'not overflowing yet' };
+        }
+        // The split needs room too (L4) — overflow keeps; it simply waits for a shelf.
+        if (await shelfIsFull(repo, req.user, now)) {
+          return {
+            status: 403,
+            error: 'no room on the shelf — lay a light to rest, or widen it one day ✦',
+          };
+        }
+        const { parent, child } = multiply(record.state);
+        const updatedParent: CreatureRecord = { ...record, state: parent };
+        await repo.saveCreature(updatedParent);
+        const childRec = await repo.createCreature({
+          ownerId: owner,
+          name: `${record.name}'s half`,
+          state: child,
+        });
+        return { updatedParent, childRec };
       });
+      if ('error' in split) return res.status(split.status!).json({ error: split.error });
+      const { updatedParent, childRec } = split;
       await repo.markSeen(childRec.id, now);
       childRec.lastSeenAt = now;
       // The other half condenses with its own soulmark — kin, never a copy.
@@ -434,8 +449,8 @@ export function creaturesRouter(deps: CreatureDeps): Router {
     asyncHandler(async (req, res) => {
       const rec = await repo.getCreature(req.params.id!, getOwner(req));
       if (!rec) return res.status(404).json({ error: 'not found' });
-      const limit = Math.min(Number(req.query.limit ?? 50), 200);
-      const offset = Math.max(Number(req.query.offset ?? 0), 0);
+      const limit = pageParam(req.query.limit, 50, 200);
+      const offset = pageParam(req.query.offset, 0, 1_000_000);
       const entries = await repo.listJournal(rec.id, limit, offset);
       return res.json({ entries });
     }),
