@@ -54,11 +54,34 @@ describe('PixelCreature (the opt-in pixel skin)', () => {
     expect(a).toBe(b);
   });
 
+  it('has the same ears as the smooth skin: one soul, two skins', () => {
+    const ears = (seed: number) => {
+      const c = creature({ seed });
+      const smooth = render(<Creature creature={c} />).container.querySelectorAll('.creature-ear');
+      const pixel = render(<PixelCreature creature={c} />).container.querySelectorAll('.px-ear');
+      return [smooth.length, pixel.length / 3];
+    };
+    for (const seed of [3, 7, 99, 1234]) {
+      const [smooth, pixel] = ears(seed);
+      expect(pixel).toBe(smooth);
+    }
+  });
+
   it('marks a Yim distinctly', () => {
     const { container } = render(
       <PixelCreature creature={creature({ uncanny: true, disposition: -60 })} />,
     );
     expect(container.querySelector('svg.is-yim')).toBeTruthy();
+  });
+
+  it.each([false, true])('draws a face that mirrors left to right (uncanny: %s)', (uncanny) => {
+    const { container } = render(<PixelCreature creature={creature({ uncanny })} />);
+    const xs = [...container.querySelectorAll('.px-face')].map((r) => Number(r.getAttribute('x')));
+    const w = Number(container.querySelector('.px-face')!.getAttribute('width'));
+    const mirrored = xs.map((x) => 100 - x - w);
+    const round = (v: number[]) => v.map((n) => Math.round(n)).sort((a, b) => a - b);
+    expect(xs.length).toBeGreaterThan(4);
+    expect(round(xs)).toEqual(round(mirrored));
   });
 });
 

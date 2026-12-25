@@ -2,7 +2,8 @@
  * Creature.tsx — the polymorphic creature (STORY.md §1, §10: love has no shape; the
  * sprite is stage × disposition). Drawn as deterministic SVG so it reads as *someone*:
  *  - Stage sculpts the silhouette: a Mote is a bare glowing orb; a Spark grows an
- *    antenna; a Velveteen fills out and grows soft ears; a Bloom is fully itself.
+ *    antenna; a Velveteen fills out and grows soft ears and paws; a Bloom's light opens
+ *    into a flower at its crown (on a Yim it stays a closed bud).
  *  - Disposition sculpts the feeling: an Amabo is round, warm and smiling; a Yim is
  *    taller, paler and uncanny (oversized eyes, a flat longing mouth).
  *  - A per-seed variation (deterministic, no randomness) gives each one its own tilt,
@@ -15,6 +16,7 @@ import { useGame, type Emote } from '../store/useGame.js';
 import { nameEgg, type NameEgg } from '../eggs.js';
 import { isIridescent } from '../worldtime.js';
 import { PixelCreature } from './PixelCreature.js';
+import { variation } from './sprite.js';
 
 const STAGE_SCALE: Record<string, number> = {
   mote: 0.5,
@@ -22,22 +24,6 @@ const STAGE_SCALE: Record<string, number> = {
   velveteen: 0.85,
   bloom: 1,
 };
-
-/** Deterministic per-creature variation from the seed (pure: no Math.random). */
-function variation(seed: number) {
-  let x = (Math.abs(Math.trunc(seed)) * 2654435761 + 12345) >>> 0;
-  const next = () => {
-    x = (x * 1664525 + 1013904223) >>> 0;
-    return x / 4294967296;
-  };
-  const earRoll = next();
-  return {
-    hueShift: Math.round((next() * 2 - 1) * 8), // ±8°
-    tilt: (next() * 2 - 1) * 3, // ±3° personality lean
-    earsSeed: earRoll < 0.5 ? 1 : 2, // 1–2 ears once they grow in
-    tuft: 0.85 + next() * 0.4, // antenna length factor
-  };
-}
 
 /** A bright flash ring that punches out from the centre on the big care actions. */
 function Flash({ cy = 56 }: { cy?: number }) {
@@ -249,7 +235,10 @@ export function Creature({
   const light = !alive ? 32 : ill ? 52 : 60;
   const body = `hsl(${hue} ${sat}% ${light}%)`;
   const shade = `hsl(${hue} ${sat}% ${Math.max(20, light - 18)}%)`;
-  const tuftTip = `hsl(${hue} 95% 72%)`;
+  const cheeks = alive && !uncanny && !ill && stageIdx >= 1;
+  const paws = !uncanny && stageIdx >= 2; // a Yim has none: it does not quite stand
+  const blooming = stage === 'bloom' && alive;
+  const tuftTip = alive ? `hsl(${hue} 95% 72%)` : shade; // its light has gone out
 
   // Idle posture: droops & dims when its inner light is low, drowsy when tired.
   const energy = creature.state.stats.energy;
@@ -258,16 +247,21 @@ export function Creature({
   // A per-creature blink rhythm so a row of them doesn't blink in unison.
   const blinkDelay = -((Math.abs(Math.trunc(seed)) % 55) / 10);
 
-  const eyeR = uncanny ? 7.6 : 4.2; // a Yim's enormous, quiet wanting
+  // The face shrinks with the body, but less than it: the young have big eyes.
+  const face = 0.35 + 0.65 * scale;
+  const eyeR = (uncanny ? 7.6 : 4.2) * face; // a Yim's enormous, quiet wanting
   const cx = 50;
   const cy = 52;
   const bodyR = 30 * scale;
   // Disposition sculpts the silhouette: Amabo round; Yim taller and narrower (uncanny).
   const rx = bodyR * (uncanny ? 0.8 : 1);
   const ry = bodyR * (uncanny ? 1.12 : 0.92);
-  const bodyCy = cy + ry * 0.5;
-  const eyeDx = 9 * (uncanny ? 0.85 : 1);
+  const bodyCy = Math.min(cy + ry * 0.5, 94 - ry); // a tall Yim still stands in frame
+  const eyeDx = 9 * (uncanny ? 0.85 : 1) * face;
   const eyeY = bodyCy - ry * 0.45;
+
+  const tuftY = bodyCy - ry * (0.5 + 0.7 * v.tuft); // where the antenna ends
+  const petal = `hsl(${uncanny ? hue : hue - 22} ${uncanny ? 40 : 96}% 74%)`;
 
   // Living light & depth: the body is lit from within (a radial gradient from a bright
   // core to a shaded edge), with a soft inner glow, a glossy specular highlight, and a
@@ -327,30 +321,59 @@ export function Creature({
       <g className={`creature-float${emote ? ` fx-${emote}` : ''}`} key={emoteNonce}>
         {/* a static personality lean (kept off the float group so emotes still animate) */}
         <g transform={`rotate(${v.tilt.toFixed(2)} ${cx} ${bodyCy})`}>
-          {/* soft ears (Velveteen and up) */}
-          {ears >= 1 ? (
-            <ellipse
-              className="creature-ear"
-              cx={cx - rx * 0.55}
-              cy={bodyCy - ry * 0.55}
-              rx={rx * 0.22}
-              ry={ry * 0.3}
-              fill={shade}
-            />
-          ) : null}
-          {ears >= 2 ? (
-            <ellipse
-              className="creature-ear creature-ear-r"
-              cx={cx + rx * 0.55}
-              cy={bodyCy - ry * 0.55}
-              rx={rx * 0.22}
-              ry={ry * 0.3}
-              fill={shade}
-            />
-          ) : null}
+          {/* soft ears (Velveteen and up): rooted behind the crown, standing clear of it.
+              The lean sits on a wrapper because the sway animates the ear's own transform. */}
+          {[-1, 1].slice(0, ears).map((side) => {
+            const ex = cx + side * rx * 0.58;
+            const ey = bodyCy - ry * 0.88;
+            return (
+              <g key={side} transform={`rotate(${side * (uncanny ? 34 : 20)} ${ex} ${ey})`}>
+                <g className={`creature-ear-g${side > 0 ? ' creature-ear-r' : ''}`}>
+                  <ellipse
+                    className="creature-ear"
+                    cx={ex}
+                    cy={ey}
+                    rx={rx * 0.2}
+                    ry={ry * 0.36}
+                    fill={shade}
+                  />
+                  <ellipse
+                    cx={ex}
+                    cy={ey - ry * 0.03}
+                    rx={rx * 0.11}
+                    ry={ry * 0.25}
+                    fill={core}
+                    opacity={0.65}
+                  />
+                </g>
+              </g>
+            );
+          })}
+
+          {/* soft paws, just peeking out from under */}
+          {paws
+            ? [-1, 1].map((side) => (
+                <ellipse
+                  key={side}
+                  className="creature-paw"
+                  cx={cx + side * rx * 0.38}
+                  cy={bodyCy + ry * 0.95}
+                  rx={rx * 0.21}
+                  ry={ry * 0.13}
+                  fill={shade}
+                />
+              ))
+            : null}
 
           {/* body — lit from within */}
-          <ellipse cx={cx} cy={bodyCy} rx={rx} ry={ry} fill={`url(#${uid}-body)`} />
+          <ellipse
+            className="creature-body"
+            cx={cx}
+            cy={bodyCy}
+            rx={rx}
+            ry={ry}
+            fill={`url(#${uid}-body)`}
+          />
           {/* inner glow rising from the core */}
           {alive ? (
             <ellipse
@@ -377,38 +400,91 @@ export function Creature({
           {showAntenna ? (
             <g
               className="creature-antenna-g"
-              style={{ ['--pivot-x' as string]: `${cx}px`, ['--pivot-y' as string]: `${cy}px` }}
+              style={{ ['--pivot-x' as string]: `${cx}px`, ['--pivot-y' as string]: `${bodyCy}px` }}
             >
               <line
                 className="creature-antenna"
                 x1={cx}
-                y1={cy - ry * 0.25}
+                y1={bodyCy - ry * 0.75}
                 x2={cx}
-                y2={cy - ry * 0.7 * v.tuft}
+                y2={tuftY}
                 stroke={shade}
                 strokeWidth={2}
                 strokeLinecap="round"
               />
-              <circle cx={cx} cy={cy - ry * 0.7 * v.tuft - 2} r={2.6} fill={tuftTip} />
+              {blooming && !uncanny
+                ? [0, 1, 2, 3, 4].map((k) => (
+                    <ellipse
+                      key={k}
+                      className="creature-petal"
+                      cx={cx}
+                      cy={tuftY - 5.6}
+                      rx={2.1}
+                      ry={3.2}
+                      fill={petal}
+                      transform={`rotate(${k * 72} ${cx} ${tuftY - 2})`}
+                    />
+                  ))
+                : null}
+              {blooming && uncanny ? (
+                <path
+                  className="creature-petal"
+                  d={`M ${cx} ${tuftY + 1} q -4.4 -4 0 -10 q 4.4 6 0 10 z`}
+                  fill={petal}
+                />
+              ) : (
+                <circle cx={cx} cy={tuftY - 2} r={2.6} fill={tuftTip} />
+              )}
             </g>
           ) : null}
 
           {/* eyes */}
-          {asleep ? (
+          {asleep || !alive ? (
             <>
-              <path d={eyeArc(cx - eyeDx, eyeY)} stroke={shade} strokeWidth={2} fill="none" />
-              <path d={eyeArc(cx + eyeDx, eyeY)} stroke={shade} strokeWidth={2} fill="none" />
-              <text x={cx + rx * 0.7} y={cy - ry * 0.3} className="creature-z">
-                z
-              </text>
+              <path d={eyeArc(cx - eyeDx, eyeY, face)} stroke={shade} strokeWidth={2} fill="none" />
+              <path d={eyeArc(cx + eyeDx, eyeY, face)} stroke={shade} strokeWidth={2} fill="none" />
+              {alive ? (
+                <text
+                  x={cx + rx * 0.7}
+                  y={bodyCy - ry * 0.8}
+                  className="creature-z"
+                  fontSize={9}
+                  fill={body}
+                >
+                  z
+                </text>
+              ) : null}
             </>
           ) : (
             // .creature-eyes blinks (scaleY); .creature-gaze drifts toward the last
             // tap (--look-x/--look-y) so the creature looks back at the Light.
             <g className="creature-eyes" style={{ animationDelay: `${blinkDelay}s` }}>
               <g className="creature-gaze">
-                <circle cx={cx - eyeDx} cy={eyeY} r={eyeR} fill="#241a12" />
-                <circle cx={cx + eyeDx} cy={eyeY} r={eyeR} fill="#241a12" />
+                <circle
+                  className="creature-eye"
+                  cx={cx - eyeDx}
+                  cy={eyeY}
+                  r={eyeR}
+                  fill="#241a12"
+                />
+                <circle
+                  className="creature-eye"
+                  cx={cx + eyeDx}
+                  cy={eyeY}
+                  r={eyeR}
+                  fill="#241a12"
+                />
+                {/* light caught low in the eye, so it is wet and deep, not a dot */}
+                {[-1, 1].map((side) => (
+                  <circle
+                    key={side}
+                    cx={cx + side * eyeDx - eyeR * 0.28}
+                    cy={eyeY + eyeR * 0.36}
+                    r={eyeR * 0.34}
+                    fill={body}
+                    opacity={0.4}
+                  />
+                ))}
                 <circle
                   cx={cx - eyeDx + eyeR * 0.3}
                   cy={eyeY - eyeR * 0.3}
@@ -425,21 +501,44 @@ export function Creature({
             </g>
           )}
 
-          {/* mouth: Amabo smiles; Yim is a flat, longing line (a Mote has none yet) */}
-          {!asleep && showMouth ? (
+          {/* the warmth of being cared for, on an Amabo's cheeks */}
+          {cheeks
+            ? [-1, 1].map((side) => (
+                <ellipse
+                  key={side}
+                  className="creature-cheek"
+                  cx={cx + side * eyeDx * 1.62}
+                  cy={eyeY + 7.4 * face}
+                  rx={3.3 * face}
+                  ry={2.1 * face}
+                  fill="hsl(10 90% 58%)"
+                  opacity={0.34}
+                />
+              ))
+            : null}
+
+          {/* mouth: Amabo smiles; an ill one can't quite; Yim is a flat, longing line (a
+              Mote has none yet, and one that is gone needs none) */}
+          {alive && !asleep && showMouth ? (
             uncanny ? (
               <line
-                x1={cx - 6}
-                y1={eyeY + 14}
-                x2={cx + 6}
-                y2={eyeY + 14}
+                className="creature-mouth"
+                x1={cx - 6 * face}
+                y1={eyeY + 14 * face}
+                x2={cx + 6 * face}
+                y2={eyeY + 14 * face}
                 stroke={shade}
                 strokeWidth={1.8}
                 strokeLinecap="round"
               />
             ) : (
               <path
-                d={`M ${cx - 7} ${eyeY + 11} Q ${cx} ${eyeY + 17} ${cx + 7} ${eyeY + 11}`}
+                className="creature-mouth"
+                d={
+                  ill
+                    ? `M ${cx - 6 * face} ${eyeY + 13 * face} q ${3 * face} -3 ${6 * face} 0 t ${6 * face} 0`
+                    : `M ${cx - 7 * face} ${eyeY + 11 * face} Q ${cx} ${eyeY + 17 * face} ${cx + 7 * face} ${eyeY + 11 * face}`
+                }
                 stroke={shade}
                 strokeWidth={1.8}
                 fill="none"
@@ -448,9 +547,17 @@ export function Creature({
             )
           ) : null}
 
-          {/* a distinguishing trait mark, if the creature has earned any */}
+          {/* a distinguishing trait mark, if the creature has earned any (styled by attribute: the
+              share card rasterises this SVG without the page's stylesheet) */}
           {trait && alive ? (
-            <text className="creature-trait" x={cx - rx * 0.62} y={bodyCy + ry * 0.2}>
+            <text
+              className="creature-trait"
+              x={cx - rx * 0.6}
+              y={bodyCy + ry * 0.45}
+              fontSize={6}
+              textAnchor="middle"
+              fill="hsl(44 100% 82%)"
+            >
               ✦
             </text>
           ) : null}
@@ -471,6 +578,6 @@ export function Creature({
   );
 }
 
-function eyeArc(x: number, y: number): string {
-  return `M ${x - 4} ${y} Q ${x} ${y + 4} ${x + 4} ${y}`;
+function eyeArc(x: number, y: number, k: number): string {
+  return `M ${x - 4 * k} ${y} q ${4 * k} ${4 * k} ${8 * k} 0`;
 }

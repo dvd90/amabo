@@ -47,6 +47,8 @@ describe('<Amarium> environment (M-E)', () => {
     expect(container.querySelector('.yim-clock')).toBeTruthy();
     expect(container.querySelector('.yim-candle')).toBeTruthy();
     expect(container.querySelector('.yim-raven')).toBeTruthy();
+    // its sky is its own, not an Amabo's gold
+    expect(container.querySelector('.amarium.is-yim')).toBeTruthy();
   });
 
   it('an empty glass has no scenery', () => {

@@ -64,6 +64,7 @@ export function cardPalette(uncanny: boolean) {
         top: '#1a1822',
         bottom: '#0e0d14',
         glow: 'hsl(265 60% 70%)',
+        ground: '#2b2738',
         ink: '#efe9f6',
         dim: '#b9aecb',
       }
@@ -71,10 +72,24 @@ export function cardPalette(uncanny: boolean) {
         top: '#241a10',
         bottom: '#120d08',
         glow: 'hsl(40 95% 62%)',
+        ground: '#4a3019',
         ink: '#f6efe2',
         dim: '#caa86a',
       };
 }
+
+/** Stars on the card: x and y as fractions of the sky, radius in px. */
+const CARD_STARS = [
+  [0.08, 0.2, 3],
+  [0.17, 0.55, 2],
+  [0.24, 0.32, 4],
+  [0.13, 0.8, 2.5],
+  [0.72, 0.24, 2.5],
+  [0.8, 0.6, 4],
+  [0.88, 0.36, 2.5],
+  [0.94, 0.16, 3.5],
+  [0.92, 0.74, 2],
+] as const;
 
 /** Make a serialised creature SVG loadable as an image: ensure namespace + fixed size. */
 function normaliseSvg(svg: string, size: number): string {
@@ -132,6 +147,27 @@ export async function renderCardBlob(creatureSvg: string, opts: CardOpts): Promi
   glow.addColorStop(1, hexish(pal.glow, 0));
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, w, h);
+
+  // A few stars overhead, and a hill for it to stand on that fades into the page.
+  ctx.fillStyle = pal.ink;
+  for (const [x, y, r] of CARD_STARS) {
+    ctx.globalAlpha = 0.35 + r / 10;
+    ctx.beginPath();
+    ctx.arc(x * w, y * (artTop + artSize), r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  const ridge = artTop + artSize * 0.84;
+  const hill = ctx.createLinearGradient(0, ridge, 0, ridge + h * 0.22);
+  hill.addColorStop(0, pal.ground);
+  hill.addColorStop(1, `${pal.ground}00`);
+  ctx.fillStyle = hill;
+  ctx.beginPath();
+  ctx.moveTo(0, ridge + 34);
+  ctx.quadraticCurveTo(w * 0.5, ridge - 46, w, ridge + 22);
+  ctx.lineTo(w, h);
+  ctx.lineTo(0, h);
+  ctx.fill();
 
   // The creature, from its own SVG.
   try {

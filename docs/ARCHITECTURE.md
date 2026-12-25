@@ -241,8 +241,8 @@ class NoopScheduler implements Scheduler {}        // v1 default
 - **`<Device>`** — molded shell (layered CSS gradients + inset shadows), a screen
   cutout, **three physical buttons** (A select · B confirm · C back), speaker grille.
   Button-only navigation *is* the Tamagotchi feel — no mouse menus.
-- **`<Amarium>`** — the LCD: dot-matrix grid, faint amber tint (Ambra), scanlines,
-  slight ghosting. Render low-res on canvas, upscale `image-rendering: pixelated`.
+- **`<Amarium>`** — the LCD: a sky, hills and seeded props behind faint scanlines, drawn in
+  SVG and CSS. An Amabo's sky is amber; a Yim's is a cold violet; after dark both get stars.
   Glow intensity tracks ambient Ambra + creature `glow`.
 - **Creature sprite** — `stage × disposition`; Amabo = warm/rounded, Yim = uncanny
   (oversized eyes, stopped-clock props). A few idle frames each.

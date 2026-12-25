@@ -118,4 +118,55 @@ describe('<Creature> (visual fix)', () => {
     expect(bright.container.querySelector('svg.creature.is-tired')).toBeNull();
     expect(bright.container.querySelector('svg.creature.is-dim')).toBeNull();
   });
+
+  // The art is geometry, so its failures are measurable: a part drawn, but hidden behind
+  // the body or hanging off it, still passes a "was it rendered" test.
+  const num = (el: Element | null, a: string) => Number(el!.getAttribute(a));
+  const forms = (['mote', 'spark', 'velveteen', 'bloom'] as const).flatMap((stage) =>
+    [false, true].map((uncanny) => ({ stage, uncanny })),
+  );
+
+  it.each(forms)('keeps its eyes on its face and its feet in frame: %o', (form) => {
+    const { container } = render(<Creature creature={view(form)} />);
+    const body = container.querySelector('.creature-body');
+    const [cx, cy, rx, ry] = ['cx', 'cy', 'rx', 'ry'].map((a) => num(body, a)) as number[];
+    expect(cy! + ry!).toBeLessThanOrEqual(96);
+    for (const eye of container.querySelectorAll('.creature-eye')) {
+      const outer = Math.abs(num(eye, 'cx') - cx!) + num(eye, 'r');
+      const halfWidth = rx! * Math.sqrt(1 - ((num(eye, 'cy') - cy!) / ry!) ** 2);
+      expect(outer).toBeLessThanOrEqual(halfWidth);
+    }
+  });
+
+  it('carries its own marks onto the share card, where the page styles do not reach', () => {
+    for (const over of [{ traits: { brave: 1 } }, { asleep: true }] as const) {
+      const { container } = render(<Creature creature={view(over)} />);
+      const mark = container.querySelector('text');
+      expect(mark?.getAttribute('fill')).toBeTruthy();
+      expect(Number(mark?.getAttribute('font-size'))).toBeLessThan(12);
+    }
+  });
+
+  it('its ears stand clear of the body instead of hiding behind it', () => {
+    const { container } = render(<Creature creature={view()} />);
+    const body = container.querySelector('.creature-body');
+    const ear = container.querySelector('.creature-ear');
+    expect(num(ear, 'cy') - num(ear, 'ry')).toBeLessThan(num(body, 'cy') - num(body, 'ry'));
+  });
+
+  it('only a Bloom opens the light at its crown; a Yim keeps it a closed bud', () => {
+    const petals = (over: Partial<CreatureViewT['state']>) =>
+      render(<Creature creature={view(over)} />).container.querySelectorAll('.creature-petal')
+        .length;
+    expect(petals({ stage: 'velveteen' })).toBe(0);
+    expect(petals({ stage: 'bloom' })).toBe(5);
+    expect(petals({ stage: 'bloom', uncanny: true })).toBe(1);
+  });
+
+  it('a creature that is gone rests: eyes closed, no smile, no z', () => {
+    const { container } = render(<Creature creature={view({ alive: false })} />);
+    expect(container.querySelector('.creature-eyes')).toBeNull();
+    expect(container.querySelector('.creature-mouth')).toBeNull();
+    expect(container.querySelector('.creature-z')).toBeNull();
+  });
 });

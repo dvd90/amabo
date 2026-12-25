@@ -103,6 +103,8 @@ body {
 .toggle {
   font: inherit;
   font-size: 0.75rem;
+  color: inherit; /* a bare button is black, and the glade is dark */
+  white-space: nowrap;
   cursor: pointer;
   border: none;
   background: transparent;
@@ -133,6 +135,7 @@ body {
 
 /* The LCD / Amarium */
 .amarium {
+  --amber: 38 90% 55%; /* the light in the glass is Ambra whatever theme the UI wears */
   position: relative;
   aspect-ratio: 1 / 1;
   border-radius: 8px;
@@ -142,12 +145,62 @@ body {
   place-items: center;
   image-rendering: pixelated;
 }
+/* A Yim's glass keeps its own cold light, never an Amabo's gold. */
+.amarium.is-yim {
+  --amber: 256 42% 58%;
+  --sky-top: 250 34% 8%;
+  --sky-mid: 256 28% 17%;
+}
+/* The sky deepens overhead and warms toward the horizon, more so the more Ambra there is. */
+.amarium-sky {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    hsl(var(--sky-top, 20 46% 11%)),
+    hsl(var(--sky-mid, 27 56% 22%)) 42%,
+    hsl(var(--amber) / calc(0.12 + 0.6 * var(--ambra, 0))) 68%
+  );
+}
+.amarium.is-night .amarium-sky {
+  --sky-top: 232 42% 9%;
+  --sky-mid: 262 30% 19%;
+}
+.amarium-nightsky {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.night-star {
+  animation: nightTwinkle 5s ease-in-out infinite;
+}
+.night-moon {
+  filter: drop-shadow(0 0 3px hsl(46 90% 80% / 0.7));
+}
+.amarium.is-yim .night-moon {
+  display: none; /* a Yim's dark is moonless, and the raven perches there */
+}
+@keyframes nightTwinkle {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .night-star {
+    animation: none;
+  }
+}
 .amarium-glow {
   position: absolute;
   inset: 0;
   background: radial-gradient(
     circle at 50% 55%,
-    hsl(var(--amber) / calc(0.15 + 0.6 * var(--ambra, 0))),
+    hsl(var(--amber) / calc(0.08 + 0.3 * var(--ambra, 0))),
     transparent 70%
   );
 }
@@ -160,7 +213,7 @@ body {
 .amarium-scanlines {
   position: absolute;
   inset: 0;
-  background: repeating-linear-gradient(rgba(0, 0, 0, 0.18) 0 1px, transparent 1px 3px);
+  background: repeating-linear-gradient(rgba(0, 0, 0, 0.1) 0 1px, transparent 1px 3px);
   mix-blend-mode: multiply;
 }
 
@@ -172,8 +225,8 @@ body {
   pointer-events: none;
   opacity: calc(0.25 + 0.55 * var(--ambra, 0));
   background:
-    linear-gradient(102deg, transparent 30%, hsl(44 100% 80% / 0.16) 42%, transparent 52%),
-    linear-gradient(86deg, transparent 56%, hsl(44 100% 82% / 0.12) 66%, transparent 74%);
+    linear-gradient(102deg, transparent 30%, hsl(var(--amber) / 0.2) 42%, transparent 52%),
+    linear-gradient(86deg, transparent 56%, hsl(var(--amber) / 0.15) 66%, transparent 74%);
   mix-blend-mode: screen;
   animation: rayswim 16s ease-in-out infinite;
 }
@@ -234,7 +287,7 @@ body {
   inset: 0;
   pointer-events: none;
   z-index: 3;
-  background: linear-gradient(133deg, hsl(0 0% 100% / 0.14), transparent 34%);
+  background: linear-gradient(133deg, hsl(0 0% 100% / 0.08), transparent 34%);
   mix-blend-mode: screen;
 }
 
@@ -248,7 +301,7 @@ body {
   pointer-events: none;
 }
 .scenery-horizon {
-  opacity: calc(0.12 + 0.26 * var(--ambra, 0));
+  opacity: calc(0.15 + 0.65 * var(--ambra, 0));
 }
 
 /* ── Habitat: a ground to stand on, and a slow amble across it ────────────────── */
@@ -263,9 +316,9 @@ body {
   pointer-events: none;
   border-radius: 50%;
   background: radial-gradient(
-    60% 100% at 50% 100%,
-    hsl(38 90% 60% / calc(0.18 + 0.22 * var(--ambra, 0))),
-    transparent 72%
+    closest-side,
+    hsl(var(--amber) / calc(0.12 + 0.22 * var(--ambra, 0))),
+    transparent
   );
 }
 /* The roamer ambles left/right with pauses, so the creature explores its glass. The
@@ -738,7 +791,7 @@ body {
 }
 
 /* ── Secondary motion: ears & antenna lag and sway (follow-through) ───────────── */
-.creature-ear {
+.creature-ear-g {
   transform-box: fill-box;
   transform-origin: 50% 92%;
   animation: earSway 5.2s ease-in-out infinite;
@@ -809,15 +862,16 @@ body {
   }
 }
 /* Tired: heavy, half-lidded eyes and a slower, sinking bob. */
+/* (`scale`, not `transform`: the blink animation owns transform and would erase it.) */
 .creature.is-tired .creature-eyes {
-  transform: scaleY(0.62) translateY(0.6px);
+  scale: 1 0.62;
 }
 .creature.is-tired .creature-float {
   animation-duration: 6s;
 }
 /* Dim: when its inner light is low it droops — duller, heavier, slower. */
-.creature.is-dim {
-  opacity: 0.86;
+.creature.is-dim > g {
+  filter: brightness(0.82) saturate(0.8);
 }
 .creature.is-dim .creature-float {
   animation-duration: 7s;
@@ -990,7 +1044,7 @@ body {
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  background: radial-gradient(circle at 50% 60%, transparent 30%, hsl(230 40% 8% / 0.55) 100%);
+  background: radial-gradient(circle at 50% 60%, transparent 30%, hsl(230 40% 8% / 0.4) 100%);
   mix-blend-mode: multiply;
 }
 /* The midnight shooting star — a thin streak crossing the glass on a long loop. */
@@ -1315,6 +1369,7 @@ body {
   background: radial-gradient(120% 90% at 50% 0%, rgba(60, 48, 34, 0.5), rgba(20, 17, 14, 0.6));
   color: #f3ece0;
   font: inherit;
+  text-align: center;
   cursor: pointer;
   transition:
     transform 0.15s ease,
@@ -1546,7 +1601,7 @@ body {
   position: absolute;
   top: 12%;
   right: 10%;
-  color: hsl(254 10% 30% / 0.8);
+  color: hsl(254 16% 52% / 0.85);
 }
 @media (prefers-reduced-motion: reduce) {
   .amabo-mote,
@@ -2001,27 +2056,36 @@ body {
 }
 .sym-stage {
   position: relative;
+  container-type: inline-size; /* so the figures grow with the glade */
   width: 100%;
   aspect-ratio: 4 / 3;
   margin-top: 0.4rem;
   border-radius: 16px;
-  /* visible so a speaker's bubble near the edge is never clipped; the rounded gradient
-     background still clips to the radius, and the hill (::after) sits inside the bounds. */
+  /* visible so a speaker's bubble near the edge is never clipped */
   overflow: visible;
   cursor: pointer;
   border: 1px solid hsl(var(--amber) / 0.2);
-  background:
-    radial-gradient(70% 55% at 50% 26%, hsl(40 85% 55% / 0.34), transparent 70%),
-    linear-gradient(#241d16, #120e0a);
+  background: linear-gradient(hsl(232 42% 9%), hsl(262 30% 17%) 45%, hsl(30 55% 24%) 68%);
 }
-.sym-stage::after {
+/* The glade by night, clipped to the stage's corners (the stage itself can't clip). */
+.sym-backdrop {
+  --ambra: 0.35;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+/* raised, so the far figure in the crescent stands on the ridge */
+.sym-backdrop .amarium-scenery {
+  top: -12%;
+  height: 112%;
+}
+/* the lantern's reach, over the hills */
+.sym-backdrop::after {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 36%;
-  background: radial-gradient(130% 100% at 50% 100%, hsl(32 45% 20%), transparent 74%);
+  inset: 0;
+  background: radial-gradient(60% 62% at 50% 22%, hsl(40 85% 55% / 0.34), transparent 75%);
 }
 /* the lantern they gather around */
 .sym-flame {
@@ -2048,7 +2112,7 @@ body {
 }
 .sym-figure {
   position: absolute;
-  width: 84px;
+  width: max(84px, 18cqi);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2060,8 +2124,8 @@ body {
   z-index: 2;
 }
 .sym-art {
-  width: 64px;
-  height: 64px;
+  width: max(64px, 16cqi);
+  height: max(64px, 16cqi);
 }
 .sym-name {
   font-size: 0.72rem;
@@ -2516,7 +2580,7 @@ body {
   aspect-ratio: 1 / 1;
   max-width: 17rem;
   border-radius: 1rem;
-  background: radial-gradient(circle at 50% 42%, hsl(38 90% 55% / 0.18), transparent 68%);
+  background: radial-gradient(circle closest-side at 50% 50%, hsl(38 90% 55% / 0.2), transparent);
 }
 .welcome-orb {
   width: 64%;
